@@ -24,10 +24,17 @@ from app.retrieval.schemas import SearchHit
 class ColumnQdrantRepository:
     """负责字段向量集合的创建 写入和基础检索"""
 
-    collection_name = "column_info_collection"
+    active_alias = "column_info_active"
+    collection_name = active_alias
 
-    def __init__(self, client: AsyncQdrantClient):
+    def __init__(
+        self,
+        client: AsyncQdrantClient,
+        *,
+        collection_name: str | None = None,
+    ):
         self.client = client
+        self.collection_name = collection_name or self.active_alias
 
     async def ensure_collection(self):
         """确保字段向量集合存在，并按配置中的维度初始化"""
@@ -44,6 +51,13 @@ class ColumnQdrantRepository:
             self.collection_name,
             dimensions=app_config.qdrant.embedding_size,
         )
+
+    async def count(self) -> int:
+        return (await self.client.count(self.collection_name, exact=True)).count
+
+    async def delete_collection(self) -> None:
+        if await self.client.collection_exists(self.collection_name):
+            await self.client.delete_collection(self.collection_name)
 
     async def upsert(
         self,

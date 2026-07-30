@@ -32,16 +32,17 @@ collection、业务实体 ID 和文本来源稳定生成，不再使用随机 UU
 准备全部业务点
   -> 分批生成全部向量
   -> 校验数量、维度和数值
-  -> 重建对应 Qdrant collection
+  -> 创建带 build_id 的 Qdrant collection
   -> 严格对齐 id / vector / payload 后批量写入
+  -> 校验数量、维度和抽样召回
+  -> 原子切换 active alias
 ```
 
-只有全部向量化成功后才会重建 collection，避免 Embedding 请求中途失败时提前
-清空现有索引。重建会移除配置中已经删除的字段、指标、描述和别名，因此重复执行
-不会累积历史向量点。
-
-重建期间对应 collection 存在短暂不可用窗口。需要无中断更新时，应进一步采用
-临时 collection 加 Qdrant alias 原子切换。
+构建过程永远不删除或覆盖当前 active collection。Embedding、Qdrant 或
+Elasticsearch 中途失败时只标记本次 build 失败；只有 `validate` 成功的版本才能
+执行 `activate`。字段和指标 alias 在一次 Qdrant 请求中共同切换，值域 alias 使用
+Elasticsearch 原子 alias 更新；Meta MySQL 在事务内同步当前版本。上一成功版本
+会保留用于回滚。
 
 ## 4. 配置
 
@@ -54,7 +55,8 @@ EMBEDDING_BATCH_SIZE=20
 QDRANT_EMBEDDING_SIZE=1024
 ```
 
-切换模型时必须同步确认输出维度并重新构建向量索引。
+每条构建记录都保存模型名和维度。切换模型或维度时必须生成新版本，校验阶段会
+拒绝与记录维度不一致的 collection，旧版本不会被污染。
 
 ## 5. 自动化验证
 

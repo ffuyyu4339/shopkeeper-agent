@@ -19,7 +19,8 @@ from app.retrieval.schemas import SearchHit
 class ValueESRepository:
     """负责字段取值全文索引的创建 写入和基础检索"""
 
-    index_name = "value_index"
+    active_alias = "value_info_active"
+    index_name = active_alias
     # value 字段使用 IK 分词，这样地区 会员等级 品类等中文值才能按全文方式检索
     index_mappings = {
         "dynamic": False,
@@ -34,8 +35,14 @@ class ValueESRepository:
         },
     }
 
-    def __init__(self, client: AsyncElasticsearch):
+    def __init__(
+        self,
+        client: AsyncElasticsearch,
+        *,
+        index_name: str | None = None,
+    ):
         self.client = client
+        self.index_name = index_name or self.active_alias
 
     async def ensure_index(self):
         """确保字段取值索引已经创建好"""
@@ -59,6 +66,26 @@ class ValueESRepository:
                 )
                 batch_operations.append(asdict(value_info))
             await self.client.bulk(operations=batch_operations)
+
+    async def count(self) -> int:
+        await self.client.indices.refresh(index=self.index_name)
+        response = await self.client.count(index=self.index_name)
+        return int(response["count"])
+
+    async def delete_index(self) -> None:
+        if await self.client.indices.exists(index=self.index_name):
+            await self.client.indices.delete(index=self.index_name)
+
+    async def activate_alias(self, alias_name: str) -> None:
+        actions: list[dict] = []
+        if await self.client.indices.exists_alias(name=alias_name):
+            actions.append({"remove": {"index": "*", "alias": alias_name}})
+        actions.append({"add": {"index": self.index_name, "alias": alias_name}})
+        await self.client.indices.update_aliases(actions=actions)
+
+    async def remove_alias(self, alias_name: str) -> None:
+        if await self.client.indices.exists_alias(name=alias_name):
+            await self.client.indices.delete_alias(index="*", name=alias_name)
 
     async def search(
         self,

@@ -93,6 +93,7 @@ services:
       QDRANT_HOST: qdrant
       EMBEDDING_HOST: embedding
       EMBEDDING_PORT: "80"
+      EMBEDDING_BATCH_SIZE: "${EMBEDDING_BATCH_SIZE:-4}"
       ES_HOST: elasticsearch
       LLM_API_KEY: "${LLM_API_KEY:?LLM_API_KEY is required}"
     expose:
