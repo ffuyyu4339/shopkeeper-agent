@@ -7,7 +7,7 @@ runtime:
 logging:
   structured: ${oc.env:LOG_STRUCTURED,false}
   file:
-    enable: true
+    enable: ${oc.env:LOG_FILE_ENABLE,true}
     level: ${oc.env:LOG_FILE_LEVEL,INFO}
     path: ${oc.env:LOG_FILE_PATH,logs}
     rotation: ${oc.env:LOG_ROTATION,10 MB}
