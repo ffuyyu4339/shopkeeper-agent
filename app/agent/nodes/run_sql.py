@@ -9,7 +9,7 @@ from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
 from app.agent.state import DataAgentState
-from app.core.log import logger
+from app.observability.logging import audit_event, log_failure, sql_fingerprint
 
 
 async def run_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]):
@@ -22,15 +22,25 @@ async def run_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]):
     try:
         # 这里拿到的可能是 generate_sql 直接通过校验的 SQL，也可能是 correct_sql 覆盖后的 SQL
         sql = state["sql"]
+        allowed_tables = {table["name"] for table in state["table_infos"]}
         dw_mysql_repository = runtime.context["dw_mysql_repository"]
 
         # 真实数据库访问统一封装在仓储层，节点只负责从状态取 SQL 并触发执行
-        result = await dw_mysql_repository.run(sql)
-        logger.info(f"SQL执行结果：{result}")
+        result = await dw_mysql_repository.run(
+            sql,
+            allowed_tables=allowed_tables,
+        )
+        audit_event(
+            "sql_executed",
+            component="sql",
+            operation="run",
+            sql_fingerprint=sql_fingerprint(sql),
+            row_count=len(result),
+        )
         writer({"type": "progress", "step": step, "status": "success"})
         writer({"type": "result", "data": result})
 
     except Exception as e:
-        logger.error(f"{step} failed: {e}")
+        log_failure("agent", "run_sql", e)
         writer({"type": "progress", "step": step, "status": "error"})
         raise

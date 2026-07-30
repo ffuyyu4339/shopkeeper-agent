@@ -6,15 +6,14 @@ SQL 修正节点
 """
 
 import yaml
-from langchain_core.output_parsers import StrOutputParser
-from langchain_core.prompts import PromptTemplate
 from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
-from app.agent.llm import llm
 from app.agent.state import DataAgentState
-from app.core.log import logger
-from app.prompt.prompt_loader import load_prompt
+from app.config.app_config import app_config
+from app.observability.logging import audit_event, log_failure, sql_fingerprint
+from app.observability.metrics import SQL_CORRECTIONS
+from app.prompt.factory import build_prompt_chain
 
 
 async def correct_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]):
@@ -36,21 +35,7 @@ async def correct_sql(state: DataAgentState, runtime: Runtime[DataAgentContext])
         sql = state["sql"]
         error = state["error"]
 
-        prompt = PromptTemplate(
-            template=load_prompt("correct_sql"),
-            input_variables=[
-                "table_infos",
-                "metric_infos",
-                "date_info",
-                "db_info",
-                "query",
-                "sql",
-                "error",
-            ],
-        )
-        # 修正后的输出仍然是一条纯 SQL 文本，用来覆盖 state["sql"]
-        output_parser = StrOutputParser()
-        chain = prompt | llm | output_parser
+        chain = build_prompt_chain("correct_sql")
 
         result = await chain.ainvoke(
             {
@@ -69,10 +54,29 @@ async def correct_sql(state: DataAgentState, runtime: Runtime[DataAgentContext])
             }
         )
 
-        logger.info(f"校正后的SQL：{result}")
+        if (
+            app_config.observability.enabled
+            and app_config.observability.metrics_enabled
+        ):
+            SQL_CORRECTIONS.labels("generated").inc()
+        audit_event(
+            "sql_corrected",
+            component="sql",
+            operation="correct",
+            sql_fingerprint=sql_fingerprint(result),
+            sql_length=len(result),
+        )
         writer({"type": "progress", "step": step, "status": "success"})
-        return {"sql": result}
+        return {
+            "sql": result,
+            "correction_attempts": state.get("correction_attempts", 0) + 1,
+        }
     except Exception as e:
-        logger.error(f"{step} failed: {e}")
+        if (
+            app_config.observability.enabled
+            and app_config.observability.metrics_enabled
+        ):
+            SQL_CORRECTIONS.labels("error").inc()
+        log_failure("agent", "correct_sql", e)
         writer({"type": "progress", "step": step, "status": "error"})
         raise

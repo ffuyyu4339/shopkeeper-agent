@@ -97,29 +97,57 @@
 
 ```text
 shopkeeper-agent/
+├── .github/workflows/    # 后端与前端持续集成门禁
 ├── app/
 │   ├── agent/            # LangGraph 图、状态、上下文和各类节点
 │   ├── api/              # FastAPI 路由、依赖注入、生命周期和请求结构
 │   ├── clients/          # MySQL、Qdrant、Elasticsearch、Embedding 客户端管理
-│   ├── conf/             # 配置 dataclass 与配置加载工具
+│   ├── config/           # Pydantic 配置模型与本地环境加载
 │   ├── core/             # 日志、request_id 上下文等通用能力
 │   ├── entities/         # 更贴近业务语义的数据对象
+│   ├── llm/              # 模型注册表、工厂和协议适配器
 │   ├── models/           # SQLAlchemy ORM 模型
-│   ├── prompt/           # Prompt 加载工具
+│   ├── prompt/           # Prompt 注册表、工厂、输出协议和候选校验
+│   ├── retrieval/        # 并发召回、候选去重与 RRF 重排序
 │   ├── repositories/     # MySQL、Qdrant、Elasticsearch 数据访问层
+│   ├── security/         # Agent SQL 只读安全策略与执行边界
 │   ├── scripts/          # 元数据知识库构建脚本
 │   └── services/         # 元数据构建服务和问数查询服务
-├── conf/                 # app_config.yaml、meta_config.yaml
+├── config/               # YAML 环境配置、模型注册表和业务元数据资产
 ├── docker/               # Docker Compose、MySQL 初始化 SQL、ES 插件、Embedding 挂载目录
 ├── frontend/             # React + Vite + Tailwind CSS 前端项目
-├── prompts/              # SQL 生成、修正、过滤等 Prompt 模板
-├── main.py               # FastAPI 应用入口
+├── resources/            # Prompt 模板与离线评测数据等运行时资产
+│   ├── evals/            # 基于真实电商 Schema 的评测集
+│   └── prompts/          # SQL、召回、过滤等 Prompt 模板
+├── tests/                # 配置与模型注册表自动化测试
+├── app/main.py           # FastAPI 应用入口
 └── pyproject.toml        # Python 项目依赖与工具配置
 ```
 
 ## 🚀 快速开始
 
 当前仓库已经包含一套可直接启动的本地开发环境，你可以按照以下顺序启动项目。
+
+Prompt 修改后可先运行不调用模型的契约评测：
+
+```bash
+uv run python -m app.scripts.evaluate_prompts --mode offline
+```
+
+配置真实 `LLM_API_KEY` 后，运行在线语义评测：
+
+```bash
+uv run python -m app.scripts.evaluate_prompts --mode live
+```
+
+召回评测集可以先离线校验结构；基础服务和元数据知识库准备完成后，再运行
+真实的 Recall@K、MRR@K 与 nDCG@K 评测：
+
+```bash
+uv run python -m app.scripts.evaluate_retrieval --mode validate
+uv run python -m app.scripts.evaluate_retrieval --mode live \
+  --output reports/retrieval-live.json
+```
 
 ### 1. 准备环境
 
@@ -141,28 +169,91 @@ cd shopkeeper-agent
 uv sync
 ```
 
-### 4. 配置大模型 API Key
+### 4. 配置运行环境
 
 ```bash
 cp .env.example .env
 ```
 
-把 `.env` 中的 `LLM_API_KEY` 替换成真实密钥：
+项目采用“公共基线 + 环境覆盖 + 环境变量”的分层配置：
+
+- `config/app_config.yaml`：各环境共享的默认结构
+- `config/environments/development.yaml`：本地开发覆盖项
+- `config/environments/test.yaml`：自动化测试覆盖项
+- `config/environments/production.yaml`：生产环境覆盖项
+- `config/models.yaml`：模型角色、部署和协议适配器注册表
+- `config/prompts.yaml`：Prompt 版本、模板、变量、模型角色和输出协议
+- `.env`：仅用于本地注入连接信息和密钥，不会提交到 Git
+
+首次启动时，把 `.env` 中的 `LLM_API_KEY` 替换成真实密钥：
 
 ```bash
+APP_ENV=development
 LLM_API_KEY=your_real_api_key
 ```
 
-默认配置使用兼容 OpenAI 接口的硅基流动服务：
+本地开发默认关闭查询接口认证。生产环境必须启用 API Key，并设置至少 32
+字符的随机密钥：
 
-```yaml
-llm:
-    model_name: Pro/zai-org/GLM-5.1
-    api_key: ${oc.env:LLM_API_KEY}
-    base_url: https://api.siliconflow.cn/v1
+```bash
+API_AUTH_ENABLED=true
+API_AUTH_KEY=replace_with_a_random_secret_of_at_least_32_chars
+API_RATE_LIMIT_REQUESTS=60
+API_RATE_LIMIT_WINDOW_SECONDS=60
 ```
 
-如需使用其他兼容 OpenAI API 的模型平台，修改 [conf/app_config.yaml](conf/app_config.yaml) 中的 `model_name` 和 `base_url`。
+调用 `POST /api/query` 时通过 `X-API-Key` 请求头传入密钥。存活和就绪检查保持
+匿名访问，便于容器编排平台探测。
+
+基础设施配置按运行环境区分；模型配置独立采用
+`Profile -> Deployment -> Adapter` 结构。业务节点只依赖稳定的
+`sql_agent` 模型角色：
+
+```yaml
+profiles:
+  sql_agent:
+    deployment: siliconflow_glm
+
+deployments:
+  siliconflow_glm:
+    adapter: openai_compatible
+    provider: siliconflow
+    model: Pro/zai-org/GLM-5.1
+    credentials:
+      api_key:
+        env: LLM_API_KEY
+        required: true
+```
+
+应用配置和模型注册表都使用 Pydantic 强校验，密码和 API Key 使用
+`SecretStr` 脱敏。生产部署设置 `APP_ENV=production`，并由部署平台注入
+数据库密码和模型密钥；配置错误时程序会在建立外部连接前终止启动。
+
+字段、指标和值域召回参数统一位于 `config/app_config.yaml` 的 `retrieval`
+配置段，可通过环境变量覆盖。召回层会稳定去重查询词、批量生成向量、
+并发访问检索仓储，再使用 RRF 融合多路结果；底层相似度分数只在请求内用于
+排序，召回词和命中内容不会写入日志。设计与调参说明见
+[`docs/召回与重排序模块说明.md`](docs/召回与重排序模块说明.md)。
+
+Embedding 客户端统一执行配置化批处理、超时、数量和维度校验；字段与指标
+向量索引使用稳定 ID，并在离线重建时清理历史点，避免重复构建累积。设计边界见
+[`docs/Embedding与向量索引模块说明.md`](docs/Embedding与向量索引模块说明.md)。
+
+Agent 生成和修正的 SQL 会在数据库边界再次经过只读安全审计和 AST 表级授权，
+只允许访问本轮元数据上下文已经提供的表，并通过有限修正循环重新执行
+`EXPLAIN` 校验；查询等待时间、SQL 长度和结果行数均可配置。
+设计边界见
+[`docs/SQL安全执行模块说明.md`](docs/SQL安全执行模块说明.md)。
+
+API 层会为每个请求生成或透传 `X-Request-ID`，对查询接口实施可配置 API Key
+认证和单进程固定窗口限流，对 SSE 异常进行脱敏，并提供存活与资源初始化状态
+端点。接口语义和 CI 门禁见
+[`docs/API交付层说明.md`](docs/API交付层说明.md)。
+
+运行治理层提供动态依赖健康检查、受保护诊断端点、Prometheus 指标、SSE 和
+Agent 节点耗时，以及不记录 SQL 正文和结果内容的结构化审计事件。配置和部署
+边界见
+[`docs/可观测性与运行治理说明.md`](docs/可观测性与运行治理说明.md)。
 
 ### 5. 准备 Embedding 模型
 
@@ -195,7 +286,7 @@ docker compose -f docker/docker-compose.yaml up -d
 ### 7. 构建元数据知识库
 
 ```bash
-uv run python -m app.scripts.build_meta_knowledge -c conf/meta_config.yaml
+uv run python -m app.scripts.build_meta_knowledge -c config/meta_config.yaml
 ```
 
 这一步会把表字段元数据写入 MySQL，把字段和指标向量写入 Qdrant，并把字段真实取值写入 Elasticsearch。
@@ -203,13 +294,20 @@ uv run python -m app.scripts.build_meta_knowledge -c conf/meta_config.yaml
 ### 8. 启动后端
 
 ```bash
-uv run fastapi dev main.py
+uv run fastapi dev app/main.py
 ```
 
 后端接口：
 
 ```text
 POST http://127.0.0.1:8000/api/query
+```
+
+健康检查：
+
+```text
+GET http://127.0.0.1:8000/api/health/live
+GET http://127.0.0.1:8000/api/health/ready
 ```
 
 请求示例：
@@ -289,9 +387,9 @@ git checkout main
 
 - 用户登录、角色权限和数据权限控制
 - 多租户隔离
-- SQL 安全审计和执行白名单
-- 查询缓存、限流和性能治理
-- 系统化评测集与自动化回归评测
+- 数据库代理审计、行列级权限和查询成本治理
+- 分布式限流、查询缓存和跨实例性能治理
+- 大规模生产评测集、人工标注平台和线上反馈闭环
 - 监控告警、链路追踪平台和灰度发布
 - 更复杂的多轮问数记忆、追问改写和会话管理
 

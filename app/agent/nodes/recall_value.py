@@ -6,16 +6,15 @@
 实现路径和字段/指标召回不同：关键词扩展 -> Elasticsearch 全文检索 -> ValueInfo 去重
 """
 
-from langchain_core.output_parsers import JsonOutputParser
-from langchain_core.prompts import PromptTemplate
 from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
-from app.agent.llm import llm
 from app.agent.state import DataAgentState
-from app.core.log import logger
+from app.config.app_config import app_config
 from app.entities.value_info import ValueInfo
-from app.prompt.prompt_loader import load_prompt
+from app.observability.logging import audit_event, log_failure
+from app.prompt.factory import build_prompt_chain
+from app.retrieval.service import retrieve_text_candidates
 
 
 async def recall_value(state: DataAgentState, runtime: Runtime[DataAgentContext]):
@@ -34,36 +33,31 @@ async def recall_value(state: DataAgentState, runtime: Runtime[DataAgentContext]
 
         # 用 LLM 把用户问法扩展成“可能出现在字段值里的词”
         # 例如“华北地区”可以补充出“华北”，避免 SQL 条件值和真实存储值不一致
-        prompt = PromptTemplate(
-            template=load_prompt("extend_keywords_for_value_recall"),
-            input_variables=["query"],
-        )
-        # 字段值扩展 prompt 要求只输出 JSON 数组，解析后 result 就是 list[str]
-        output_parser = JsonOutputParser()
-        # LCEL 管道：填充提示词 -> 调用模型 -> 解析 JSON
-        chain = prompt | llm | output_parser
+        chain = build_prompt_chain("extend_keywords_for_value_recall")
 
         result = await chain.ainvoke({"query": query})
 
-        # 通用关键词和字段值扩展词一起检索 ES，尽量提高真实取值召回率
-        keywords = set(keywords + result)
-
-        # 用 ValueInfo.id 去重，避免多个关键词命中同一条字段值记录
-        value_infos_map: dict[str, ValueInfo] = {}
-        for keyword in keywords:
-            current_value_infos: list[ValueInfo] = await value_es_repository.search(
-                keyword
-            )
-            for current_value_info in current_value_infos:
-                if current_value_info.id not in value_infos_map:
-                    value_infos_map[current_value_info.id] = current_value_info
-
-        # 写回 state 的是去重后的字段值实体，后续合并节点再决定如何组织上下文
-        retrieved_value_infos: list[ValueInfo] = list(value_infos_map.values())
-        logger.info(f"检索到字段取值：{list(value_infos_map.keys())}")
+        ranked_candidates = await retrieve_text_candidates(
+            [*keywords, *result],
+            search=value_es_repository.search,
+            config=app_config.retrieval.value,
+            max_concurrency=app_config.retrieval.max_concurrency,
+            max_queries=app_config.retrieval.max_queries,
+            key=lambda item: item.id,
+            searchable_terms=lambda item: [item.value],
+        )
+        retrieved_value_infos: list[ValueInfo] = [
+            candidate.item for candidate in ranked_candidates
+        ]
+        audit_event(
+            "retrieval_completed",
+            component="retrieval",
+            operation="recall_value",
+            candidate_count=len(ranked_candidates),
+        )
         writer({"type": "progress", "step": step, "status": "success"})
         return {"retrieved_value_infos": retrieved_value_infos}
     except Exception as e:
-        logger.error(f"{step} failed: {e}")
+        log_failure("agent", "recall_value", e)
         writer({"type": "progress", "step": step, "status": "error"})
         raise

@@ -6,16 +6,15 @@
 本章的主线是：关键词扩展 -> Embedding -> Qdrant 相似度检索 -> ColumnInfo 去重
 """
 
-from langchain_core.output_parsers import JsonOutputParser
-from langchain_core.prompts import PromptTemplate
 from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
-from app.agent.llm import llm
 from app.agent.state import DataAgentState
-from app.core.log import logger
+from app.config.app_config import app_config
 from app.entities.column_info import ColumnInfo
-from app.prompt.prompt_loader import load_prompt
+from app.observability.logging import audit_event, log_failure
+from app.prompt.factory import build_prompt_chain
+from app.retrieval.service import retrieve_vector_candidates
 
 
 async def recall_column(state: DataAgentState, runtime: Runtime[DataAgentContext]):
@@ -34,38 +33,33 @@ async def recall_column(state: DataAgentState, runtime: Runtime[DataAgentContext
         embedding_client = runtime.context["embedding_client"]
 
         # 用 LLM 把用户问法扩展成“字段语义”列表，例如“销售总额”可扩展出“销售金额”
-        prompt = PromptTemplate(
-            template=load_prompt("extend_keywords_for_column_recall"),
-            input_variables=["query"],
-        )
-        # 提示词要求模型只输出 JSON 数组，解析后 result 就是 list[str]
-        output_parser = JsonOutputParser()
-        # LCEL 管道：填充提示词 -> 调用模型 -> 解析 JSON
-        chain = prompt | llm | output_parser
+        chain = build_prompt_chain("extend_keywords_for_column_recall")
 
         result = await chain.ainvoke({"query": query})
 
-        # 原始关键词和 LLM 扩展词一起参与召回；set 去重，避免重复请求同一关键词
-        keywords = set(keywords + result)
-
-        # 用字段 id 做唯一键，因为多个关键词、同一字段的多个向量点都可能命中同一个字段
-        column_info_map: dict[str, ColumnInfo] = {}
-        for keyword in keywords:
-            # 查询词必须先转成向量，才能和第 9 章写入 Qdrant 的字段向量做相似度检索
-            embedding = await embedding_client.aembed_query(keyword)
-            current_column_infos: list[
-                ColumnInfo
-            ] = await column_qdrant_repository.search(embedding)
-            for column_info in current_column_infos:
-                if column_info.id not in column_info_map:
-                    column_info_map[column_info.id] = column_info
-
-        # 写回 state 的是去重后的 ColumnInfo 列表，不暴露 Qdrant 原始 point 结构
-        retrieved_column_infos: list[ColumnInfo] = list(column_info_map.values())
+        ranked_candidates = await retrieve_vector_candidates(
+            [*keywords, *result],
+            embedding_client=embedding_client,
+            search=column_qdrant_repository.search,
+            config=app_config.retrieval.column,
+            max_concurrency=app_config.retrieval.max_concurrency,
+            max_queries=app_config.retrieval.max_queries,
+            key=lambda item: item.id,
+            searchable_terms=lambda item: [item.name, *item.alias],
+        )
+        retrieved_column_infos: list[ColumnInfo] = [
+            candidate.item for candidate in ranked_candidates
+        ]
+        audit_event(
+            "retrieval_completed",
+            component="retrieval",
+            operation="recall_column",
+            candidate_count=len(ranked_candidates),
+        )
 
         writer({"type": "progress", "step": step, "status": "success"})
         return {"retrieved_column_infos": retrieved_column_infos}
     except Exception as e:
-        logger.error(f"{step} failed: {e}")
+        log_failure("agent", "recall_column", e)
         writer({"type": "progress", "step": step, "status": "error"})
         raise
