@@ -5,14 +5,18 @@ import importlib
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.dependencies import get_query_service
-from app.api.security import InMemoryRateLimiter, query_access_controller
+from app.api.dependencies import get_authorized_query_access, get_query_service
+from app.api.errors import APIError
+from app.api.security import (
+    authentication_service,
+    query_rate_limiter,
+)
 from app.config.app_config import APIAccessConfig, app_config
 from app.main import create_app
 
 
 class FakeQueryService:
-    async def query(self, query: str, *, request_id: str):
+    async def query(self, query: str, *, request_id: str, authorization=None):
         yield (
             'data: {"type":"result","data":[{"query":"'
             + query
@@ -73,6 +77,17 @@ def test_query_echoes_valid_request_id_and_sets_stream_headers() -> None:
     assert '"request_id":"client-request-42"' in response.text
 
 
+def test_me_returns_current_principal_without_secrets() -> None:
+    client, _ = make_client()
+
+    response = client.get("/api/me")
+
+    assert response.status_code == 200
+    assert response.json()["tenant_id"] == "development"
+    assert response.json()["auth_method"] == "disabled"
+    assert "token" not in response.json()
+
+
 def test_invalid_request_id_is_replaced() -> None:
     client, _ = make_client()
 
@@ -98,6 +113,11 @@ def test_query_validation_errors_still_include_request_id() -> None:
 
     assert response.status_code == 422
     assert response.headers["X-Request-ID"] == "validation-request"
+    assert response.json() == {
+        "code": "query_validation_failed",
+        "message": "请求参数不符合接口约束。",
+        "request_id": "validation-request",
+    }
 
 
 def test_query_requires_configured_api_key_but_health_remains_public(
@@ -105,17 +125,17 @@ def test_query_requires_configured_api_key_but_health_remains_public(
 ) -> None:
     api_key = "a" * 32
     access_config = APIAccessConfig(
-        enabled=True,
+        mode="api_key",
         api_key=api_key,
+        api_key_tenant="service",
+        operations_api_key="",
         rate_limit_requests=10,
         rate_limit_window_seconds=60,
     )
-    monkeypatch.setattr(query_access_controller, "config", access_config)
-    monkeypatch.setattr(
-        query_access_controller,
-        "rate_limiter",
-        InMemoryRateLimiter(requests=10, window_seconds=60),
-    )
+    monkeypatch.setattr(authentication_service, "config", access_config)
+    monkeypatch.setattr(query_rate_limiter, "requests", 10)
+    monkeypatch.setattr(query_rate_limiter, "window_seconds", 60)
+    monkeypatch.setattr(query_rate_limiter, "_windows", {})
     client, _ = make_client()
 
     unauthorized = client.post("/api/query", json={"query": "查询销售额"})
@@ -129,10 +149,37 @@ def test_query_requires_configured_api_key_but_health_remains_public(
     metrics = client.get("/metrics")
 
     assert unauthorized.status_code == 401
+    assert unauthorized.json()["code"] == "authentication_required"
+    assert set(unauthorized.json()) == {"code", "message", "request_id"}
     assert authorized.status_code == 200
     assert health.status_code == 200
     assert diagnostics.status_code == 401
     assert metrics.status_code == 401
+
+
+def test_authorization_denial_uses_stable_403_contract() -> None:
+    client, application = make_client()
+
+    async def deny():
+        raise APIError(
+            status_code=403,
+            code="authorization_denied",
+            message="当前身份无权访问问数资源。",
+        )
+
+    application.dependency_overrides[get_authorized_query_access] = deny
+    response = client.post(
+        "/api/query",
+        json={"query": "查询销售额"},
+        headers={"X-Request-ID": "denied-request"},
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {
+        "code": "authorization_denied",
+        "message": "当前身份无权访问问数资源。",
+        "request_id": "denied-request",
+    }
 
 
 def test_degraded_dependencies_make_readiness_fail(

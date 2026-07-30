@@ -192,18 +192,25 @@ APP_ENV=development
 LLM_API_KEY=your_real_api_key
 ```
 
-本地开发默认关闭查询接口认证。生产环境必须启用 API Key，并设置至少 32
-字符的随机密钥：
+身份认证支持 `disabled | api_key | oidc`，授权发布支持
+`disabled | report_only | enforce`。开发和测试默认关闭；生产环境启动校验强制
+使用 OIDC 和权限执行：
 
 ```bash
-API_AUTH_ENABLED=true
-API_AUTH_KEY=replace_with_a_random_secret_of_at_least_32_chars
+AUTH_MODE=oidc
+AUTHZ_MODE=enforce
+OIDC_ISSUER=https://identity.example/realms/shopkeeper
+OIDC_AUDIENCE=shopkeeper-api
+OIDC_JWKS_URL=http://keycloak:8080/realms/shopkeeper/protocol/openid-connect/certs
 API_RATE_LIMIT_REQUESTS=60
 API_RATE_LIMIT_WINDOW_SECONDS=60
 ```
 
-调用 `POST /api/query` 时通过 `X-API-Key` 请求头传入密钥。存活和就绪检查保持
-匿名访问，便于容器编排平台探测。
+浏览器会话由 oauth2-proxy 管理，后端只接收并验证 Access Token；Token 不进入
+localStorage。`GET /api/me` 返回当前主体、租户、角色和 scope。存活和就绪检查
+保持匿名；`/metrics` 与 `/api/diagnostics` 只允许运维密钥或
+`observability:read` scope。身份、租户和字段级授权边界见
+[`docs/身份租户与数据权限治理说明.md`](docs/身份租户与数据权限治理说明.md)。
 
 基础设施配置按运行环境区分；模型配置独立采用
 `Profile -> Deployment -> Adapter` 结构。业务节点只依赖稳定的
@@ -239,15 +246,16 @@ Embedding 客户端统一执行配置化批处理、超时、数量和维度校�
 向量索引使用稳定 ID，并在离线重建时清理历史点，避免重复构建累积。设计边界见
 [`docs/Embedding与向量索引模块说明.md`](docs/Embedding与向量索引模块说明.md)。
 
-Agent 生成和修正的 SQL 会在数据库边界再次经过只读安全审计和 AST 表级授权，
-只允许访问本轮元数据上下文已经提供的表，并通过有限修正循环重新执行
+Agent 生成和修正的 SQL 会在数据库边界再次经过只读安全审计和 AST 表/字段级
+授权；无法解析或存在歧义的字段会被拒绝，`SELECT *` 仅在整表字段全部授权时
+允许。SQL 通过有限修正循环重新执行
 `EXPLAIN` 校验；查询等待时间、SQL 长度和结果行数均可配置。
 设计边界见
 [`docs/SQL安全执行模块说明.md`](docs/SQL安全执行模块说明.md)。
 
-API 层会为每个请求生成或透传 `X-Request-ID`，对查询接口实施可配置 API Key
-认证和单进程固定窗口限流，对 SSE 异常进行脱敏，并提供存活与资源初始化状态
-端点。接口语义和 CI 门禁见
+API 层会为每个请求生成或透传 `X-Request-ID`，执行可配置的 API Key/OIDC
+认证和单进程固定窗口限流，对 HTTP/SSE 错误提供稳定代码，并提供存活与资源
+初始化状态端点。接口语义和 CI 门禁见
 [`docs/API交付层说明.md`](docs/API交付层说明.md)。
 
 运行治理层提供动态依赖健康检查、受保护诊断端点、Prometheus 指标、SSE 和

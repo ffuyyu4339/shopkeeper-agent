@@ -61,6 +61,7 @@ def test_query_hides_internal_error_and_returns_request_id() -> None:
     assert events == [
         {
             "type": "error",
+            "code": "query_validation_failed",
             "message": "查询处理失败，请使用 request_id 联系管理员。",
             "request_id": "req-failure",
         }

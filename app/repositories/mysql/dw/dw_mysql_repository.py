@@ -60,20 +60,42 @@ class DWMySQLRepository:
         dialect = self.session.bind.dialect.name
         return {"dialect": dialect, "version": version}
 
-    async def validate(self, sql: str, *, allowed_tables: set[str] | None = None):
+    async def validate(
+        self,
+        sql: str,
+        *,
+        allowed_tables: set[str] | None = None,
+        allowed_columns: dict[str, frozenset[str]] | None = None,
+        schema_columns: dict[str, frozenset[str]] | None = None,
+    ):
         """先执行安全审计，再用 EXPLAIN 检查语法、表名和字段名。"""
 
-        guarded_sql = self.sql_guard.validate(sql, allowed_tables=allowed_tables)
+        guarded_sql = self.sql_guard.validate(
+            sql,
+            allowed_tables=allowed_tables,
+            allowed_columns=allowed_columns,
+            schema_columns=schema_columns,
+        )
         async with observe_external("dw_mysql", "validate_sql"):
             async with asyncio.timeout(self.execution_config.query_timeout_seconds):
                 await self.session.execute(text(f"explain {guarded_sql}"))
 
     async def run(
-        self, sql: str, *, allowed_tables: set[str] | None = None
+        self,
+        sql: str,
+        *,
+        allowed_tables: set[str] | None = None,
+        allowed_columns: dict[str, frozenset[str]] | None = None,
+        schema_columns: dict[str, frozenset[str]] | None = None,
     ) -> list[dict]:
         """再次执行安全审计，并限制等待时间和返回到应用层的数据量。"""
 
-        guarded_sql = self.sql_guard.validate(sql, allowed_tables=allowed_tables)
+        guarded_sql = self.sql_guard.validate(
+            sql,
+            allowed_tables=allowed_tables,
+            allowed_columns=allowed_columns,
+            schema_columns=schema_columns,
+        )
         async with observe_external("dw_mysql", "run_sql"):
             async with asyncio.timeout(self.execution_config.query_timeout_seconds):
                 result = await self.session.execute(text(guarded_sql))

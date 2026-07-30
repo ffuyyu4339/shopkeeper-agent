@@ -37,6 +37,24 @@ async def merge_retrieved_info(
         retrieved_value_infos: list[ValueInfo] = state["retrieved_value_infos"]
 
         meta_mysql_repository = runtime.context["meta_mysql_repository"]
+        authorization = runtime.context["authorization"]
+        if authorization.enforced:
+            retrieved_column_infos = [
+                item
+                for item in retrieved_column_infos
+                if item.id in authorization.column_ids
+            ]
+            retrieved_metric_infos = [
+                item
+                for item in retrieved_metric_infos
+                if item.id in authorization.metric_ids
+                and set(item.relevant_columns).issubset(authorization.column_ids)
+            ]
+            retrieved_value_infos = [
+                item
+                for item in retrieved_value_infos
+                if item.column_id in authorization.column_ids
+            ]
 
         # 本节点的主线是：
         # 字段召回 + 指标依赖字段 + 字段真实取值 + 主外键补齐
@@ -56,6 +74,11 @@ async def merge_retrieved_info(
         for retrieved_metric_info in retrieved_metric_infos:
             for relevant_column in retrieved_metric_info.relevant_columns:
                 if relevant_column not in retrieved_column_infos_map:
+                    if (
+                        authorization.enforced
+                        and relevant_column not in authorization.column_ids
+                    ):
+                        continue
                     column_info: ColumnInfo = (
                         await meta_mysql_repository.get_column_info_by_id(
                             relevant_column
@@ -70,6 +93,8 @@ async def merge_retrieved_info(
             value = retrieved_value_info.value
             column_id = retrieved_value_info.column_id
             if column_id not in retrieved_column_infos_map:
+                if authorization.enforced and column_id not in authorization.column_ids:
+                    continue
                 column_info: ColumnInfo = (
                     await meta_mysql_repository.get_column_info_by_id(column_id)
                 )
@@ -83,6 +108,8 @@ async def merge_retrieved_info(
         table_to_columns_map: dict[str, list[ColumnInfo]] = {}
         for column_info in retrieved_column_infos_map.values():
             table_id = column_info.table_id
+            if authorization.enforced and table_id not in authorization.table_ids:
+                continue
             if table_id not in table_to_columns_map:
                 table_to_columns_map[table_id] = []
             table_to_columns_map[table_id].append(column_info)
@@ -93,7 +120,12 @@ async def merge_retrieved_info(
         for table_id in table_to_columns_map.keys():
             key_columns: list[
                 ColumnInfo
-            ] = await meta_mysql_repository.get_key_columns_by_table_id(table_id)
+            ] = await meta_mysql_repository.get_key_columns_by_table_id(
+                table_id,
+                allowed_column_ids=(
+                    authorization.column_ids if authorization.enforced else None
+                ),
+            )
             column_ids = [
                 column_info.id for column_info in table_to_columns_map[table_id]
             ]

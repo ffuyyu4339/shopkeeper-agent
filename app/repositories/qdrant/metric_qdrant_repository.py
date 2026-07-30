@@ -8,7 +8,7 @@
 """
 
 from qdrant_client import AsyncQdrantClient
-from qdrant_client.models import PointStruct
+from qdrant_client.models import FieldCondition, Filter, MatchAny, PointStruct
 
 from app.config.app_config import app_config
 from app.entities.metric_info import MetricInfo
@@ -74,9 +74,22 @@ class MetricQdrantRepository:
             )
 
     async def search(
-        self, embedding: list[float], score_threshold: float = 0.6, limit: int = 20
+        self,
+        embedding: list[float],
+        score_threshold: float = 0.6,
+        limit: int = 20,
+        *,
+        allowed_ids: frozenset[str] | None = None,
     ) -> list[SearchHit[MetricInfo]]:
         """按向量相似度检索指标元数据，并保留底层相似度分数。"""
+
+        if allowed_ids is not None and not allowed_ids:
+            return []
+        query_filter = None
+        if allowed_ids is not None:
+            query_filter = Filter(
+                must=[FieldCondition(key="id", match=MatchAny(any=sorted(allowed_ids)))]
+            )
 
         async with observe_external("qdrant", "search_metric"):
             result = await self.client.query_points(
@@ -84,6 +97,7 @@ class MetricQdrantRepository:
                 query=embedding,
                 limit=limit,
                 score_threshold=score_threshold,
+                query_filter=query_filter,
             )
         return [
             SearchHit(

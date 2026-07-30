@@ -10,10 +10,18 @@ import re
 import time
 import uuid
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 
+from app.api.errors import (
+    APIError,
+    api_error_handler,
+    http_error_handler,
+    validation_error_handler,
+)
 from app.api.lifespan import lifespan
 from app.api.routers.health_router import health_router
+from app.api.routers.me_router import me_router
 from app.api.routers.observability_router import observability_router
 from app.api.routers.query_router import query_router
 from app.config.app_config import app_config
@@ -39,7 +47,11 @@ def create_app(*, lifespan_handler=lifespan) -> FastAPI:
         lifespan=lifespan_handler,
     )
     application.state.ready = False
+    application.add_exception_handler(APIError, api_error_handler)
+    application.add_exception_handler(HTTPException, http_error_handler)
+    application.add_exception_handler(RequestValidationError, validation_error_handler)
     application.include_router(health_router)
+    application.include_router(me_router)
     application.include_router(observability_router)
     application.include_router(query_router)
 

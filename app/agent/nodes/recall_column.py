@@ -37,10 +37,21 @@ async def recall_column(state: DataAgentState, runtime: Runtime[DataAgentContext
 
         result = await chain.ainvoke({"query": query})
 
+        authorization = runtime.context["authorization"]
+
+        async def authorized_search(embedding, **kwargs):
+            return await column_qdrant_repository.search(
+                embedding,
+                allowed_ids=(
+                    authorization.column_ids if authorization.enforced else None
+                ),
+                **kwargs,
+            )
+
         ranked_candidates = await retrieve_vector_candidates(
             [*keywords, *result],
             embedding_client=embedding_client,
-            search=column_qdrant_repository.search,
+            search=authorized_search,
             config=app_config.retrieval.column,
             max_concurrency=app_config.retrieval.max_concurrency,
             max_queries=app_config.retrieval.max_queries,

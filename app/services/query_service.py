@@ -26,6 +26,7 @@ from app.repositories.mysql.dw.dw_mysql_repository import DWMySQLRepository
 from app.repositories.mysql.meta.meta_mysql_repository import MetaMySQLRepository
 from app.repositories.qdrant.column_qdrant_repository import ColumnQdrantRepository
 from app.repositories.qdrant.metric_qdrant_repository import MetricQdrantRepository
+from app.security.authorization import AuthorizationContext
 
 
 class QueryService:
@@ -53,12 +54,19 @@ class QueryService:
         self.agent_graph = agent_graph
 
     async def query(
-        self, query: str, *, request_id: str | None = None
+        self,
+        query: str,
+        *,
+        request_id: str | None = None,
+        authorization: AuthorizationContext | None = None,
     ) -> AsyncIterator[str]:
         """执行一次问数工作流，并逐段产出 SSE 消息"""
 
         selected_request_id = request_id or request_id_ctx_var.get()
         token = request_id_ctx_var.set(selected_request_id)
+        selected_authorization = authorization or AuthorizationContext(
+            tenant_id="development", subject="internal", enforced=False
+        )
         # State 只放会被图节点读写和合并的业务数据，外部工具对象不塞进 State
         state = DataAgentState(query=query)
         # Context 保存本次图执行需要复用的外部依赖，节点通过 runtime.context 读取
@@ -69,6 +77,7 @@ class QueryService:
             value_es_repository=self.value_es_repository,
             meta_mysql_repository=self.meta_mysql_repository,
             dw_mysql_repository=self.dw_mysql_repository,
+            authorization=selected_authorization,
         )
         started = time.perf_counter()
         outcome = "success"
@@ -105,6 +114,7 @@ class QueryService:
             )
             error = {
                 "type": "error",
+                "code": _public_error_code(error_category),
                 "message": "查询处理失败，请使用 request_id 联系管理员。",
                 "request_id": selected_request_id,
             }
@@ -133,3 +143,9 @@ class QueryService:
 
 def _encode_sse(event: Any) -> str:
     return f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
+
+
+def _public_error_code(error_category: str) -> str:
+    if error_category in {"dependency_unavailable", "dependency_timeout", "retrieval"}:
+        return "dependency_unavailable"
+    return "query_validation_failed"

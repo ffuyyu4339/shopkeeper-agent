@@ -37,10 +37,21 @@ async def recall_metric(state: DataAgentState, runtime: Runtime[DataAgentContext
 
         result = await chain.ainvoke({"query": query})
 
+        authorization = runtime.context["authorization"]
+
+        async def authorized_search(embedding, **kwargs):
+            return await metric_qdrant_repository.search(
+                embedding,
+                allowed_ids=(
+                    authorization.metric_ids if authorization.enforced else None
+                ),
+                **kwargs,
+            )
+
         ranked_candidates = await retrieve_vector_candidates(
             [*keywords, *result],
             embedding_client=embedding_client,
-            search=metric_qdrant_repository.search,
+            search=authorized_search,
             config=app_config.retrieval.metric,
             max_concurrency=app_config.retrieval.max_concurrency,
             max_queries=app_config.retrieval.max_queries,
@@ -48,7 +59,10 @@ async def recall_metric(state: DataAgentState, runtime: Runtime[DataAgentContext
             searchable_terms=lambda item: [item.name, *item.alias],
         )
         retrieved_metric_infos: list[MetricInfo] = [
-            candidate.item for candidate in ranked_candidates
+            candidate.item
+            for candidate in ranked_candidates
+            if not authorization.enforced
+            or set(candidate.item.relevant_columns).issubset(authorization.column_ids)
         ]
         audit_event(
             "retrieval_completed",

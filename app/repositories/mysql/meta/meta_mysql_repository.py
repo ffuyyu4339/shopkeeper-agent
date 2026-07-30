@@ -8,7 +8,7 @@ Repository 自身只关心“如何写入”，而“哪些写操作要放在同
 问数链路运行时也会从这里读取元数据，用来把召回到的 id 补齐成完整实体
 """
 
-from sqlalchemy import delete, text
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.entities.column_info import ColumnInfo
@@ -102,12 +102,22 @@ class MetaMySQLRepository:
         else:
             return None
 
-    async def get_key_columns_by_table_id(self, table_id: str) -> list[ColumnInfo]:
+    async def get_key_columns_by_table_id(
+        self,
+        table_id: str,
+        *,
+        allowed_column_ids: frozenset[str] | None = None,
+    ) -> list[ColumnInfo]:
         """查询指定表的主外键字段，避免 Join 关键字段被向量召回漏掉"""
 
         # 主外键字段用于后续生成 join 条件，不能完全依赖向量召回命中
-        sql = "select * from column_info where table_id = :table_id and role in ('primary_key','foreign_key')"
-        # :table_id 是 SQLAlchemy text SQL 的占位符，实际值通过第二个参数传入
-        result = await self.session.execute(text(sql), {"table_id": table_id})
-        # mappings() 会把结果行转成类似字典的结构，便于解包成 ColumnInfo
-        return [ColumnInfo(**dict(row)) for row in result.mappings().fetchall()]
+        statement = select(ColumnInfoMySQL).where(
+            ColumnInfoMySQL.table_id == table_id,
+            ColumnInfoMySQL.role.in_(["primary_key", "foreign_key"]),
+        )
+        if allowed_column_ids is not None:
+            if not allowed_column_ids:
+                return []
+            statement = statement.where(ColumnInfoMySQL.id.in_(allowed_column_ids))
+        result = await self.session.execute(statement)
+        return [ColumnInfoMapper.to_entity(model) for model in result.scalars().all()]

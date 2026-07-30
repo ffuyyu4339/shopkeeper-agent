@@ -19,6 +19,8 @@ from app.config.environment import load_local_environment
 
 EnvironmentName = Literal["development", "test", "production"]
 LogLevel = Literal["TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"]
+AuthMode = Literal["disabled", "api_key", "oidc"]
+AuthzMode = Literal["disabled", "report_only", "enforce"]
 
 project_root = Path(__file__).parents[2]
 config_dir = project_root / "config"
@@ -128,17 +130,49 @@ class SQLExecutionConfig(FrozenConfigModel):
     max_correction_attempts: int = Field(ge=0, le=3)
 
 
+class OIDCConfig(FrozenConfigModel):
+    issuer: str = ""
+    audience: str = ""
+    jwks_url: str = ""
+    tenant_claim: str = Field(default="tenant_id", min_length=1)
+    clock_skew_seconds: int = Field(default=30, ge=0, le=300)
+    jwks_cache_seconds: int = Field(default=300, gt=0, le=86_400)
+    http_timeout_seconds: float = Field(default=5, gt=0, le=30)
+
+
 class APIAccessConfig(FrozenConfigModel):
-    enabled: bool = False
+    mode: AuthMode = "disabled"
     api_key: SecretStr = SecretStr("")
+    api_key_tenant: str = Field(default="service", min_length=1)
+    operations_api_key: SecretStr = SecretStr("")
+    oidc: OIDCConfig = OIDCConfig()
     rate_limit_requests: int = Field(gt=0, le=10_000)
     rate_limit_window_seconds: int = Field(gt=0, le=3600)
 
     @model_validator(mode="after")
-    def validate_api_key(self) -> Self:
-        if self.enabled and len(self.api_key.get_secret_value()) < 32:
-            raise ValueError("启用 API 认证时，API_AUTH_KEY 至少需要 32 个字符")
+    def validate_authentication(self) -> Self:
+        if self.mode == "api_key" and len(self.api_key.get_secret_value()) < 32:
+            raise ValueError("API Key 认证模式要求 API_AUTH_KEY 至少 32 个字符")
+        operations_key = self.operations_api_key.get_secret_value()
+        if operations_key and len(operations_key) < 32:
+            raise ValueError("OPERATIONS_API_KEY 至少需要 32 个字符")
+        if self.mode == "oidc":
+            missing = [
+                name
+                for name, value in {
+                    "OIDC_ISSUER": self.oidc.issuer,
+                    "OIDC_AUDIENCE": self.oidc.audience,
+                    "OIDC_JWKS_URL": self.oidc.jwks_url,
+                }.items()
+                if not value.strip()
+            ]
+            if missing:
+                raise ValueError("OIDC 配置缺失：" + ", ".join(missing))
         return self
+
+
+class AuthorizationConfig(FrozenConfigModel):
+    mode: AuthzMode = "disabled"
 
 
 class ObservabilityConfig(FrozenConfigModel):
@@ -161,6 +195,7 @@ class AppConfig(FrozenConfigModel):
     retrieval: RetrievalConfig
     sql_execution: SQLExecutionConfig
     api_access: APIAccessConfig
+    authorization: AuthorizationConfig
     observability: ObservabilityConfig
 
     @model_validator(mode="after")
@@ -186,8 +221,10 @@ class AppConfig(FrozenConfigModel):
                 )
             if self.runtime.debug:
                 raise ValueError("生产环境必须关闭 runtime.debug")
-            if not self.api_access.enabled:
-                raise ValueError("生产环境必须启用 API_AUTH_ENABLED")
+            if self.api_access.mode != "oidc":
+                raise ValueError("生产环境必须设置 AUTH_MODE=oidc")
+            if self.authorization.mode != "enforce":
+                raise ValueError("生产环境必须设置 AUTHZ_MODE=enforce")
         return self
 
 

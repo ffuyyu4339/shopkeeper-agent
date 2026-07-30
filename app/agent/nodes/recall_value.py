@@ -37,9 +37,20 @@ async def recall_value(state: DataAgentState, runtime: Runtime[DataAgentContext]
 
         result = await chain.ainvoke({"query": query})
 
+        authorization = runtime.context["authorization"]
+
+        async def authorized_search(keyword, **kwargs):
+            return await value_es_repository.search(
+                keyword,
+                allowed_column_ids=(
+                    authorization.column_ids if authorization.enforced else None
+                ),
+                **kwargs,
+            )
+
         ranked_candidates = await retrieve_text_candidates(
             [*keywords, *result],
-            search=value_es_repository.search,
+            search=authorized_search,
             config=app_config.retrieval.value,
             max_concurrency=app_config.retrieval.max_concurrency,
             max_queries=app_config.retrieval.max_queries,
