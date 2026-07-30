@@ -5,7 +5,7 @@ runtime:
 logging:
   structured: true
   file:
-    enable: true
+    enable: ${oc.env:LOG_FILE_ENABLE,false}
     level: INFO
   console:
     level: INFO

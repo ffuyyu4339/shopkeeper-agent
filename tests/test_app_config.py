@@ -60,6 +60,7 @@ def test_production_accepts_injected_secrets(
     monkeypatch.setenv("DB_DW_PASSWORD", "production-dw-secret")
     monkeypatch.setenv("AUTH_MODE", "oidc")
     monkeypatch.setenv("AUTHZ_MODE", "enforce")
+    monkeypatch.setenv("RATE_LIMIT_BACKEND", "redis")
     monkeypatch.setenv("OIDC_ISSUER", "https://identity.example/realms/shopkeeper")
     monkeypatch.setenv("OIDC_AUDIENCE", "shopkeeper-api")
     monkeypatch.setenv("OIDC_JWKS_URL", "https://identity.example/certs")
@@ -71,6 +72,25 @@ def test_production_accepts_injected_secrets(
     assert config.api_access.mode == "oidc"
     assert config.authorization.mode == "enforce"
     assert config.logging.structured is True
+    assert config.logging.file.enable is False
+
+
+def test_production_file_logging_can_be_explicitly_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DB_META_PASSWORD", "production-meta-secret")
+    monkeypatch.setenv("DB_DW_PASSWORD", "production-dw-secret")
+    monkeypatch.setenv("AUTH_MODE", "oidc")
+    monkeypatch.setenv("AUTHZ_MODE", "enforce")
+    monkeypatch.setenv("RATE_LIMIT_BACKEND", "redis")
+    monkeypatch.setenv("OIDC_ISSUER", "https://identity.example/realms/shopkeeper")
+    monkeypatch.setenv("OIDC_AUDIENCE", "shopkeeper-api")
+    monkeypatch.setenv("OIDC_JWKS_URL", "https://identity.example/certs")
+    monkeypatch.setenv("LOG_FILE_ENABLE", "true")
+
+    config = load_app_config("production")
+
+    assert config.logging.file.enable is True
 
 
 def test_production_requires_oidc_and_enforced_authorization(

@@ -17,6 +17,8 @@ from app.clients.mysql_client_manager import (
     meta_mysql_client_manager,
 )
 from app.clients.qdrant_client_manager import qdrant_client_manager
+from app.clients.redis_client_manager import redis_client_manager
+from app.config.app_config import app_config
 from app.observability.logging import log_failure
 
 
@@ -37,6 +39,9 @@ async def lifespan(app: FastAPI):
         initialized.append(meta_mysql_client_manager)
         dw_mysql_client_manager.init()
         initialized.append(dw_mysql_client_manager)
+        if app_config.api_access.rate_limit_backend == "redis":
+            redis_client_manager.init()
+            initialized.append(redis_client_manager)
         app.state.ready = True
         yield
     finally:

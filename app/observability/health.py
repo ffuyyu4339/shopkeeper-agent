@@ -17,6 +17,7 @@ from app.clients.mysql_client_manager import (
     meta_mysql_client_manager,
 )
 from app.clients.qdrant_client_manager import qdrant_client_manager
+from app.clients.redis_client_manager import redis_client_manager
 from app.config.app_config import ObservabilityConfig, app_config
 from app.observability.errors import classify_error
 from app.observability.metrics import DEPENDENCY_UP
@@ -146,14 +147,22 @@ async def _probe_embedding() -> None:
         response.raise_for_status()
 
 
+async def _probe_redis() -> None:
+    if not await redis_client_manager.get_client().ping():
+        raise ConnectionError("Redis unavailable")
+
+
 def default_dependency_probes() -> dict[str, Probe]:
-    return {
+    probes = {
         "meta_mysql": _probe_meta_mysql,
         "dw_mysql": _probe_dw_mysql,
         "qdrant": _probe_qdrant,
         "elasticsearch": _probe_elasticsearch,
         "embedding": _probe_embedding,
     }
+    if app_config.api_access.rate_limit_backend == "redis":
+        probes["redis"] = _probe_redis
+    return probes
 
 
 dependency_health_service = DependencyHealthService(app_config.observability)

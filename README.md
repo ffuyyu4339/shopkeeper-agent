@@ -254,9 +254,32 @@ Agent 生成和修正的 SQL 会在数据库边界再次经过只读安全审计
 [`docs/SQL安全执行模块说明.md`](docs/SQL安全执行模块说明.md)。
 
 API 层会为每个请求生成或透传 `X-Request-ID`，执行可配置的 API Key/OIDC
-认证和单进程固定窗口限流，对 HTTP/SSE 错误提供稳定代码，并提供存活与资源
+认证；开发环境使用进程内限流，生产环境强制使用 Redis 原子计数，让多个后端
+副本共享同一限流窗口。HTTP/SSE 错误使用稳定代码，并提供存活与资源
 初始化状态端点。接口语义和 CI 门禁见
 [`docs/API交付层说明.md`](docs/API交付层说明.md)。
+
+### 生产 Compose 部署
+
+生产拓扑只将网关端口暴露给宿主机，前端、后端、认证和数据服务均位于私有
+Docker 网络。先复制并替换所有占位密钥：
+
+```bash
+cp docker/.env.production.example docker/.env.production
+docker compose --env-file docker/.env.production \
+  -f docker/compose.production.yaml config --quiet
+```
+
+一条命令会先运行一次性数据库迁移，再启动服务；后端可以水平扩容：
+
+```bash
+docker compose --env-file docker/.env.production \
+  -f docker/compose.production.yaml up -d --build --scale backend=2
+```
+
+TLS 由网关前的负载均衡器或入口控制器终止，`PUBLIC_BASE_URL` 必须填写浏览器
+实际访问的 HTTPS 根地址。完整拓扑、密钥轮换、健康检查和回滚步骤见
+[`docs/生产Compose与多实例治理说明.md`](docs/生产Compose与多实例治理说明.md)。
 
 运行治理层提供动态依赖健康检查、受保护诊断端点、Prometheus 指标、SSE 和
 Agent 节点耗时，以及不记录 SQL 正文和结果内容的结构化审计事件。配置和部署
