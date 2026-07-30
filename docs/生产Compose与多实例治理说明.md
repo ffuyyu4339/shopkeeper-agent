@@ -34,6 +34,23 @@ worker，通过 `--scale backend=N` 横向扩容，网关借助 Docker DNS 发�
 5. 检查 `GET /api/health/live`、登录跳转、`GET /api/me`、SSE 查询和受保护的
    `/metrics`。就绪检查会探测 MySQL、Redis、Qdrant、Elasticsearch 与 Embedding。
 
+首次部署或元数据变更时，通过同一后端镜像构建、校验并启用知识库版本。升级旧
+环境时先完成以下三步，再滚动替换在线后端；全新环境则在开放网关流量前完成：
+
+```bash
+docker compose --env-file docker/.env.production \
+  -f docker/compose.production.yaml run --rm backend \
+  python -m app.scripts.build_meta_knowledge build -c config/meta_config.yaml
+docker compose --env-file docker/.env.production \
+  -f docker/compose.production.yaml run --rm backend \
+  python -m app.scripts.build_meta_knowledge validate <build_id>
+docker compose --env-file docker/.env.production \
+  -f docker/compose.production.yaml run --rm backend \
+  python -m app.scripts.build_meta_knowledge activate <build_id>
+```
+
+构建不会改动当前 alias；只有校验通过并显式 `activate` 后，在线查询才读取新版本。
+
 Keycloak realm 导入中的客户端密钥、测试用户密码、回调地址均从环境变量替换，
 不会固化进镜像。首次登录后应立刻替换或删除演示用户。
 

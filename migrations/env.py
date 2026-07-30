@@ -12,6 +12,7 @@ from app.models import (  # noqa: F401
     access,
     column_info,
     column_metric,
+    knowledge_build,
     metric_info,
     table_info,
 )

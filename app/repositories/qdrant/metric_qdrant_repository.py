@@ -4,7 +4,7 @@
 管理指标向量集合，并把 Service 层准备好的指标 point 批量写入 Qdrant
 
 字段和指标虽然都用向量检索，但它们是两类不同对象
-所以指标单独使用 metric_info_collection，避免后续召回时和字段结果混在一起
+所以指标单独使用 metric_info_active alias，避免后续召回时和字段结果混在一起
 """
 
 from qdrant_client import AsyncQdrantClient
@@ -24,10 +24,17 @@ from app.retrieval.schemas import SearchHit
 class MetricQdrantRepository:
     """负责指标向量集合的创建 写入和基础检索"""
 
-    collection_name = "metric_info_collection"
+    active_alias = "metric_info_active"
+    collection_name = active_alias
 
-    def __init__(self, client: AsyncQdrantClient):
+    def __init__(
+        self,
+        client: AsyncQdrantClient,
+        *,
+        collection_name: str | None = None,
+    ):
         self.client = client
+        self.collection_name = collection_name or self.active_alias
 
     async def ensure_collection(self):
         """确保指标向量集合存在，并按当前 Embedding 维度初始化"""
@@ -44,6 +51,13 @@ class MetricQdrantRepository:
             self.collection_name,
             dimensions=app_config.qdrant.embedding_size,
         )
+
+    async def count(self) -> int:
+        return (await self.client.count(self.collection_name, exact=True)).count
+
+    async def delete_collection(self) -> None:
+        if await self.client.collection_exists(self.collection_name):
+            await self.client.delete_collection(self.collection_name)
 
     async def upsert(
         self,

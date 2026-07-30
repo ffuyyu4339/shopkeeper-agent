@@ -312,15 +312,27 @@ docker compose -f docker/docker-compose.yaml up -d
 | Qdrant        | `6333` |
 | Embedding     | `8081` |
 
-> `docker/mysql/meta.sql` 和 `docker/mysql/dw.sql` 会在 MySQL 容器首次启动时自动初始化元数据库和教学数仓。
+> `docker/mysql/dw.sql` 会在 MySQL 容器首次启动时初始化教学数仓；Meta Schema
+> 只由 Alembic 管理，应用启动不会自动建表或改表。
 
 ### 7. 构建元数据知识库
 
 ```bash
-uv run python -m app.scripts.build_meta_knowledge -c config/meta_config.yaml
+uv run alembic upgrade head
+uv run python -m app.scripts.build_meta_knowledge build \
+  -c config/meta_config.yaml
 ```
 
-这一步会把表字段元数据写入 MySQL，把字段和指标向量写入 Qdrant，并把字段真实取值写入 Elasticsearch。
+`build` 只创建隔离的新版本，不会覆盖线上索引。记下输出的 `build_id`，校验并
+原子启用：
+
+```bash
+uv run python -m app.scripts.build_meta_knowledge validate <build_id>
+uv run python -m app.scripts.build_meta_knowledge activate <build_id>
+```
+
+回滚和清理命令见
+[`docs/元数据与索引生命周期治理说明.md`](docs/元数据与索引生命周期治理说明.md)。
 
 ### 8. 启动后端
 

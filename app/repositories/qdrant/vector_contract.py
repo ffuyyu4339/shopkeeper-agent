@@ -5,7 +5,14 @@ from collections.abc import Sequence
 from typing import Any
 
 from qdrant_client import AsyncQdrantClient
-from qdrant_client.models import Distance, VectorParams
+from qdrant_client.models import (
+    CreateAlias,
+    CreateAliasOperation,
+    DeleteAlias,
+    DeleteAliasOperation,
+    Distance,
+    VectorParams,
+)
 
 
 class VectorStoreContractError(RuntimeError):
@@ -76,6 +83,51 @@ async def recreate_vector_collection(
         collection_name,
         dimensions=dimensions,
     )
+
+
+async def activate_collection_aliases(
+    client: AsyncQdrantClient,
+    aliases: dict[str, str],
+) -> None:
+    """Atomically move all supplied aliases to versioned collections."""
+
+    existing = {
+        alias.alias_name: alias.collection_name
+        for alias in (await client.get_aliases()).aliases
+    }
+    operations = []
+    for alias_name, collection_name in aliases.items():
+        if existing.get(alias_name) == collection_name:
+            continue
+        if alias_name in existing:
+            operations.append(
+                DeleteAliasOperation(delete_alias=DeleteAlias(alias_name=alias_name))
+            )
+        operations.append(
+            CreateAliasOperation(
+                create_alias=CreateAlias(
+                    collection_name=collection_name,
+                    alias_name=alias_name,
+                )
+            )
+        )
+    if operations:
+        await client.update_collection_aliases(operations)
+
+
+async def remove_collection_aliases(
+    client: AsyncQdrantClient,
+    alias_names: set[str],
+) -> None:
+    """Atomically remove the supplied aliases when they currently exist."""
+
+    existing = {alias.alias_name for alias in (await client.get_aliases()).aliases}
+    operations = [
+        DeleteAliasOperation(delete_alias=DeleteAlias(alias_name=alias_name))
+        for alias_name in sorted(alias_names & existing)
+    ]
+    if operations:
+        await client.update_collection_aliases(operations)
 
 
 async def _create_vector_collection(

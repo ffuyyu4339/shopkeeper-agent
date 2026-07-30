@@ -1,13 +1,8 @@
-"""
-元数据知识构建服务
+"""Versioned metadata knowledge-base build lifecycle."""
 
-负责组织元数据知识库构建的核心业务流程，位于脚本入口和仓储层之间
-一方面接收配置文件，另一方面协调元数据库和数仓查询仓储
-
-当前这条主线已经覆盖表字段入库 字段向量索引 字段取值全文索引
-以及指标入库和指标向量索引构建逻辑
-"""
-
+import hashlib
+import json
+import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import asdict
@@ -17,18 +12,38 @@ from typing import Any, Protocol
 from omegaconf import OmegaConf
 
 from app.clients.embedding_client_manager import EmbeddingClient
+from app.config.app_config import app_config
 from app.config.meta_config import MetaConfig
-from app.core.log import logger
 from app.entities.column_info import ColumnInfo
 from app.entities.column_metric import ColumnMetric
 from app.entities.metric_info import MetricInfo
 from app.entities.table_info import TableInfo
 from app.entities.value_info import ValueInfo
+from app.models.knowledge_build import KnowledgeBuildMySQL
 from app.repositories.es.value_es_repository import ValueESRepository
 from app.repositories.mysql.dw.dw_mysql_repository import DWMySQLRepository
+from app.repositories.mysql.meta.knowledge_build_repository import (
+    KnowledgeBuildRepository,
+)
 from app.repositories.mysql.meta.meta_mysql_repository import MetaMySQLRepository
 from app.repositories.qdrant.column_qdrant_repository import ColumnQdrantRepository
 from app.repositories.qdrant.metric_qdrant_repository import MetricQdrantRepository
+from app.repositories.qdrant.vector_contract import (
+    activate_collection_aliases,
+    ensure_vector_collection,
+    remove_collection_aliases,
+)
+
+SCHEMA_VERSION = "20260730_02"
+BUILD_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+
+
+class KnowledgeBuildValidationError(RuntimeError):
+    """A physical index does not match its recorded build contract."""
+
+
+class KnowledgeBuildStateError(RuntimeError):
+    """A lifecycle command is invalid for the build's current state."""
 
 
 class VectorRepository(Protocol):
@@ -46,7 +61,7 @@ class VectorRepository(Protocol):
 
 
 class MetaKnowledgeService:
-    """负责串联元数据知识库构建流程的应用服务"""
+    """Build, validate, activate, roll back, and clean versioned indexes."""
 
     def __init__(
         self,
@@ -56,65 +71,37 @@ class MetaKnowledgeService:
         embedding_client: EmbeddingClient,
         value_es_repository: ValueESRepository,
         metric_qdrant_repository: MetricQdrantRepository,
+        knowledge_build_repository: KnowledgeBuildRepository | None = None,
     ):
-        # meta repository 负责结构化元数据的落库
-        self.meta_mysql_repository: MetaMySQLRepository = meta_mysql_repository
-        # dw repository 负责到教学数仓中读取真实表结构和示例值
-        self.dw_mysql_repository: DWMySQLRepository = dw_mysql_repository
-        # 字段向量集合的创建和写入统一交给 Qdrant Repository
-        self.column_qdrant_repository: ColumnQdrantRepository = column_qdrant_repository
-        # 向量化动作放在 Service 层
-        self.embedding_client: EmbeddingClient = embedding_client
-        # 字段值全文索引的写入统一交给 ES Repository
-        self.value_es_repository: ValueESRepository = value_es_repository
-        # 指标向量集合和字段向量集合分开管理，便于后续按对象类型独立召回
-        self.metric_qdrant_repository: MetricQdrantRepository = metric_qdrant_repository
+        self.meta_mysql_repository = meta_mysql_repository
+        self.dw_mysql_repository = dw_mysql_repository
+        self.column_qdrant_repository = column_qdrant_repository
+        self.embedding_client = embedding_client
+        self.value_es_repository = value_es_repository
+        self.metric_qdrant_repository = metric_qdrant_repository
+        self.knowledge_build_repository = knowledge_build_repository
 
-    async def _save_tables_to_meta_db(
-        self, meta_config: MetaConfig
-    ) -> list[ColumnInfo]:
-        """把配置里的表字段信息补齐后写入 Meta MySQL"""
-        table_infos: list[TableInfo] = []
-        column_infos: list[ColumnInfo] = []
+    @property
+    def _builds(self) -> KnowledgeBuildRepository:
+        if self.knowledge_build_repository is None:
+            raise RuntimeError("知识库生命周期仓储尚未配置")
+        return self.knowledge_build_repository
 
-        for table in meta_config.tables:
-            # 先把配置里的表定义整理成业务实体，后面统一交给 Meta Repository 落库
-            table_info = TableInfo(
-                id=table.name,
-                name=table.name,
-                role=table.role,
-                description=table.description,
-            )
-            table_infos.append(table_info)
+    @staticmethod
+    def _load_config(config_path: Path) -> MetaConfig:
+        context = OmegaConf.load(config_path)
+        schema = OmegaConf.structured(MetaConfig)
+        return OmegaConf.to_object(OmegaConf.merge(schema, context))
 
-            # 字段类型属于数仓里的真实信息，所以这里仍然要回到 DW 查询
-            column_types = await self.dw_mysql_repository.get_column_types(table.name)
-
-            for column in table.columns:
-                # 这里只拿少量示例值，目的是让字段元数据更容易被人和模型理解
-                column_values = await self.dw_mysql_repository.get_column_values(
-                    table.name, column.name
-                )
-                # 字段 id 使用 table.column 形式，后续在向量索引和全文索引里都会复用
-                column_info = ColumnInfo(
-                    id=f"{table.name}.{column.name}",
-                    name=column.name,
-                    type=column_types[column.name],
-                    role=column.role,
-                    examples=column_values,
-                    description=column.description,
-                    alias=column.alias,
-                    table_id=table.name,
-                )
-                column_infos.append(column_info)
-
-        async with self.meta_mysql_repository.session.begin():
-            await self.meta_mysql_repository.replace_table_metadata(
-                table_infos,
-                column_infos,
-            )
-
-        return column_infos
+    @staticmethod
+    def _version_names(build_id: str) -> tuple[dict[str, str], dict[str, str]]:
+        return (
+            {
+                "column": f"column_info_v_{build_id}",
+                "metric": f"metric_info_v_{build_id}",
+            },
+            {"value": f"value_info_v_{build_id}"},
+        )
 
     @staticmethod
     def _vector_points(
@@ -142,19 +129,133 @@ class MetaKnowledgeService:
             )
         return points
 
+    async def _collect_manifest(self, meta_config: MetaConfig) -> dict[str, Any]:
+        tables: list[TableInfo] = []
+        columns: list[ColumnInfo] = []
+        values: list[ValueInfo] = []
+        metrics: list[MetricInfo] = []
+        column_metrics: list[ColumnMetric] = []
+
+        for table in meta_config.tables:
+            tables.append(
+                TableInfo(
+                    id=table.name,
+                    name=table.name,
+                    role=table.role,
+                    description=table.description,
+                )
+            )
+            column_types = await self.dw_mysql_repository.get_column_types(table.name)
+            for column in table.columns:
+                examples = await self.dw_mysql_repository.get_column_values(
+                    table.name, column.name
+                )
+                column_info = ColumnInfo(
+                    id=f"{table.name}.{column.name}",
+                    name=column.name,
+                    type=column_types[column.name],
+                    role=column.role,
+                    examples=examples,
+                    description=column.description,
+                    alias=column.alias,
+                    table_id=table.name,
+                )
+                columns.append(column_info)
+                if column.sync:
+                    raw_values = await self.dw_mysql_repository.get_column_values(
+                        table.name, column.name, 100000
+                    )
+                    values.extend(
+                        ValueInfo(
+                            id=f"{column_info.id}.{value}",
+                            value=value,
+                            column_id=column_info.id,
+                        )
+                        for value in raw_values
+                    )
+
+        for metric in meta_config.metrics:
+            metrics.append(
+                MetricInfo(
+                    id=metric.name,
+                    name=metric.name,
+                    description=metric.description,
+                    relevant_columns=metric.relevant_columns,
+                    alias=metric.alias,
+                )
+            )
+            column_metrics.extend(
+                ColumnMetric(column_id=column, metric_id=metric.name)
+                for column in metric.relevant_columns
+            )
+
+        return {
+            "tables": [asdict(item) for item in tables],
+            "columns": [asdict(item) for item in columns],
+            "values": [asdict(item) for item in values],
+            "metrics": [asdict(item) for item in metrics],
+            "column_metrics": [asdict(item) for item in column_metrics],
+        }
+
+    @staticmethod
+    def _points_for_columns(
+        columns: list[ColumnInfo], collection_name: str
+    ) -> list[dict[str, Any]]:
+        points: list[dict[str, Any]] = []
+        for column in columns:
+            points.extend(
+                MetaKnowledgeService._vector_points(
+                    collection_name=collection_name,
+                    entity_id=column.id,
+                    payload=asdict(column),
+                    texts=[
+                        ("name", column.name),
+                        ("description", column.description),
+                        *[
+                            (f"alias:{index}", alias)
+                            for index, alias in enumerate(column.alias)
+                        ],
+                    ],
+                )
+            )
+        return points
+
+    @staticmethod
+    def _points_for_metrics(
+        metrics: list[MetricInfo], collection_name: str
+    ) -> list[dict[str, Any]]:
+        points: list[dict[str, Any]] = []
+        for metric in metrics:
+            points.extend(
+                MetaKnowledgeService._vector_points(
+                    collection_name=collection_name,
+                    entity_id=metric.id,
+                    payload=asdict(metric),
+                    texts=[
+                        ("name", metric.name),
+                        ("description", metric.description),
+                        *[
+                            (f"alias:{index}", alias)
+                            for index, alias in enumerate(metric.alias)
+                        ],
+                    ],
+                )
+            )
+        return points
+
     async def _replace_vector_index(
         self,
         repository: VectorRepository,
         points: list[dict[str, Any]],
     ) -> None:
-        embedding_texts = [point["embedding_text"] for point in points]
-        embeddings = await self.embedding_client.aembed_documents(embedding_texts)
+        embeddings = await self.embedding_client.aembed_documents(
+            [point["embedding_text"] for point in points]
+        )
         if len(embeddings) != len(points):
             raise RuntimeError(
                 "Embedding 返回数量与索引点数量不一致："
                 f"expected={len(points)}, actual={len(embeddings)}"
             )
-
         await repository.recreate_collection()
         await repository.upsert(
             [point["id"] for point in points],
@@ -162,141 +263,331 @@ class MetaKnowledgeService:
             [point["payload"] for point in points],
         )
 
-    async def _save_column_info_to_qdrant(self, column_infos: list[ColumnInfo]):
-        """把字段元数据继续推进成可语义检索的 Qdrant 向量点"""
+    async def build(self, config_path: Path, *, build_id: str | None = None) -> str:
+        """Build isolated physical indexes without changing active aliases."""
 
-        points: list[dict[str, Any]] = []
-        for column_info in column_infos:
-            points.extend(
-                self._vector_points(
-                    collection_name=self.column_qdrant_repository.collection_name,
-                    entity_id=column_info.id,
-                    payload=asdict(column_info),
-                    texts=[
-                        ("name", column_info.name),
-                        ("description", column_info.description),
-                        *[
-                            (f"alias:{index}", alias)
-                            for index, alias in enumerate(column_info.alias)
-                        ],
+        environment = app_config.runtime.environment
+        build_id = build_id or uuid.uuid4().hex[:16]
+        if BUILD_ID_PATTERN.fullmatch(build_id) is None:
+            raise ValueError(
+                "build_id 只能包含小写字母、数字、下划线和连字符，长度不超过 32"
+            )
+        qdrant_names, es_names = self._version_names(build_id)
+        await self._builds.acquire_lock(environment)
+        await self._builds.session.commit()
+        try:
+            existing = await self._builds.get(build_id)
+            if existing is not None and existing.status in {
+                "built",
+                "validated",
+                "active",
+                "ready",
+            }:
+                self._ensure_embedding_compatible(existing)
+                await self._builds.session.commit()
+                return build_id
+
+            await self._builds.begin_build(
+                build_id=build_id,
+                schema_version=SCHEMA_VERSION,
+                embedding_model=self.embedding_client.model_name,
+                embedding_dimensions=self.embedding_client.dimensions,
+                qdrant_collections=qdrant_names,
+                es_indices=es_names,
+            )
+            await self._builds.session.commit()
+
+            meta_config = self._load_config(config_path)
+            manifest = await self._collect_manifest(meta_config)
+            columns = [ColumnInfo(**item) for item in manifest["columns"]]
+            metrics = [MetricInfo(**item) for item in manifest["metrics"]]
+            values = [ValueInfo(**item) for item in manifest["values"]]
+            column_points = self._points_for_columns(columns, qdrant_names["column"])
+            metric_points = self._points_for_metrics(metrics, qdrant_names["metric"])
+
+            column_repository = ColumnQdrantRepository(
+                self.column_qdrant_repository.client,
+                collection_name=qdrant_names["column"],
+            )
+            metric_repository = MetricQdrantRepository(
+                self.metric_qdrant_repository.client,
+                collection_name=qdrant_names["metric"],
+            )
+            value_repository = ValueESRepository(
+                self.value_es_repository.client,
+                index_name=es_names["value"],
+            )
+            await self._replace_vector_index(column_repository, column_points)
+            await self._replace_vector_index(metric_repository, metric_points)
+            await value_repository.delete_index()
+            await value_repository.ensure_index()
+            await value_repository.index(values)
+
+            manifest["samples"] = {
+                "column": column_points[0]["embedding_text"] if column_points else None,
+                "metric": metric_points[0]["embedding_text"] if metric_points else None,
+                "value": values[0].value if values else None,
+            }
+            counts = {
+                "tables": len(manifest["tables"]),
+                "columns": len(columns),
+                "values": len(values),
+                "metrics": len(metrics),
+                "column_metrics": len(manifest["column_metrics"]),
+                "column_vectors": len(column_points),
+                "metric_vectors": len(metric_points),
+            }
+            await self._builds.mark_built(
+                build_id,
+                manifest=manifest,
+                object_counts=counts,
+            )
+            await self._builds.session.commit()
+            return build_id
+        except Exception as error:
+            await self._builds.session.rollback()
+            if await self._builds.get(build_id) is not None:
+                await self._builds.mark_failed(build_id, type(error).__name__)
+                await self._builds.session.commit()
+            raise
+        finally:
+            await self._builds.release_lock(environment)
+            await self._builds.session.commit()
+
+    async def validate(self, build_id: str) -> dict[str, Any]:
+        """Validate dimensions, exact counts, and one sample query per index."""
+
+        build = await self._builds.require(build_id)
+        if build.status not in {"built", "validated", "active", "ready"}:
+            raise KnowledgeBuildStateError(
+                f"构建 {build_id} 当前状态不能校验：{build.status}"
+            )
+        self._ensure_embedding_compatible(build)
+
+        column_name = build.qdrant_collections["column"]
+        metric_name = build.qdrant_collections["metric"]
+        value_name = build.es_indices["value"]
+        await ensure_vector_collection(
+            self.column_qdrant_repository.client,
+            column_name,
+            dimensions=build.embedding_dimensions,
+        )
+        await ensure_vector_collection(
+            self.metric_qdrant_repository.client,
+            metric_name,
+            dimensions=build.embedding_dimensions,
+        )
+        column_repository = ColumnQdrantRepository(
+            self.column_qdrant_repository.client, collection_name=column_name
+        )
+        metric_repository = MetricQdrantRepository(
+            self.metric_qdrant_repository.client, collection_name=metric_name
+        )
+        value_repository = ValueESRepository(
+            self.value_es_repository.client, index_name=value_name
+        )
+        actual_counts = {
+            "column_vectors": await column_repository.count(),
+            "metric_vectors": await metric_repository.count(),
+            "values": await value_repository.count(),
+        }
+        expected_counts = {name: build.object_counts[name] for name in actual_counts}
+        if actual_counts != expected_counts:
+            raise KnowledgeBuildValidationError(
+                f"索引对象数量不一致：expected={expected_counts}, actual={actual_counts}"
+            )
+
+        sample_results: dict[str, bool] = {}
+        for kind, repository in (
+            ("column", column_repository),
+            ("metric", metric_repository),
+        ):
+            sample = build.manifest["samples"].get(kind)
+            if sample:
+                embedding = await self.embedding_client.aembed_query(sample)
+                sample_results[kind] = bool(
+                    await repository.search(embedding, score_threshold=0, limit=1)
+                )
+            else:
+                sample_results[kind] = True
+        value_sample = build.manifest["samples"].get("value")
+        sample_results["value"] = (
+            bool(
+                await value_repository.search(value_sample, score_threshold=0, limit=1)
+            )
+            if value_sample
+            else True
+        )
+        if not all(sample_results.values()):
+            raise KnowledgeBuildValidationError(f"抽样检索失败：{sample_results}")
+
+        summary = {
+            "counts": actual_counts,
+            "dimensions": build.embedding_dimensions,
+            "samples": sample_results,
+        }
+        await self._builds.mark_validated(build_id, summary)
+        await self._builds.session.commit()
+        return summary
+
+    async def _switch_aliases(self, build: KnowledgeBuildMySQL) -> None:
+        await activate_collection_aliases(
+            self.column_qdrant_repository.client,
+            {
+                ColumnQdrantRepository.active_alias: build.qdrant_collections["column"],
+                MetricQdrantRepository.active_alias: build.qdrant_collections["metric"],
+            },
+        )
+        await ValueESRepository(
+            self.value_es_repository.client,
+            index_name=build.es_indices["value"],
+        ).activate_alias(ValueESRepository.active_alias)
+
+    def _ensure_embedding_compatible(self, build: KnowledgeBuildMySQL) -> None:
+        if (
+            build.embedding_model != self.embedding_client.model_name
+            or build.embedding_dimensions != self.embedding_client.dimensions
+        ):
+            raise KnowledgeBuildStateError(
+                "构建使用的 Embedding 模型或维度与当前运行时不一致："
+                f"build=({build.embedding_model}, {build.embedding_dimensions}), "
+                f"runtime=({self.embedding_client.model_name}, "
+                f"{self.embedding_client.dimensions})"
+            )
+
+    async def _restore_aliases(self, build: KnowledgeBuildMySQL | None) -> None:
+        if build is not None:
+            await self._switch_aliases(build)
+            return
+        await remove_collection_aliases(
+            self.column_qdrant_repository.client,
+            {
+                ColumnQdrantRepository.active_alias,
+                MetricQdrantRepository.active_alias,
+            },
+        )
+        await self.value_es_repository.remove_alias(ValueESRepository.active_alias)
+
+    async def activate(self, build_id: str) -> None:
+        """Switch aliases, then transactionally publish its metadata manifest."""
+
+        environment = app_config.runtime.environment
+        await self._builds.acquire_lock(environment)
+        await self._builds.session.commit()
+        previous: KnowledgeBuildMySQL | None = None
+        aliases_switched = False
+        try:
+            target = await self._builds.require(build_id)
+            if target.status not in {"validated", "active", "ready"}:
+                raise KnowledgeBuildStateError(
+                    f"构建 {build_id} 未通过校验：{target.status}"
+                )
+            self._ensure_embedding_compatible(target)
+            state = await self._builds.get_state(environment)
+            if state and state.active_build_id == build_id:
+                await self._builds.session.commit()
+                return
+            if state and state.active_build_id:
+                previous = await self._builds.require(state.active_build_id)
+            await self._builds.session.commit()
+
+            await activate_collection_aliases(
+                self.column_qdrant_repository.client,
+                {
+                    ColumnQdrantRepository.active_alias: target.qdrant_collections[
+                        "column"
                     ],
-                )
+                    MetricQdrantRepository.active_alias: target.qdrant_collections[
+                        "metric"
+                    ],
+                },
             )
-
-        await self._replace_vector_index(self.column_qdrant_repository, points)
-
-    async def _save_value_info_to_es(
-        self, meta_config: MetaConfig, column_infos: list[ColumnInfo]
-    ):
-        """把允许同步的字段真实取值写入 Elasticsearch 全文索引"""
-        await self.value_es_repository.ensure_index()
-
-        # 不是所有字段都要同步真实值，是否同步由配置里的 sync 显式控制
-        column2sync: dict[str, bool] = {}
-        for table in meta_config.tables:
-            for column in table.columns:
-                column2sync[f"{table.name}.{column.name}"] = column.sync
-
-        value_infos: list[ValueInfo] = []
-        for column_info in column_infos:
-            sync = column2sync[column_info.id]
-            if sync:
-                # 这里拿的是字段真实值全集，不再是第 8 章里的少量 examples
-                current_column_values = (
-                    await self.dw_mysql_repository.get_column_values(
-                        column_info.table_id, column_info.name, 100000
-                    )
-                )
-                current_values_infos = [
-                    ValueInfo(
-                        id=f"{column_info.id}.{current_column_value}",
-                        value=current_column_value,
-                        column_id=column_info.id,
-                    )
-                    for current_column_value in current_column_values
-                ]
-                value_infos.extend(current_values_infos)
-
-        await self.value_es_repository.index(value_infos)
-
-    async def _save_metrics_to_meta_db(
-        self, meta_config: MetaConfig
-    ) -> list[MetricInfo]:
-        """把配置里的指标信息和字段依赖关系写入 Meta MySQL"""
-        metric_infos: list[MetricInfo] = []
-        column_metrics: list[ColumnMetric] = []
-
-        for metric in meta_config.metrics:
-            # MetricInfo 表达指标本身，当前直接用指标名作为稳定业务 id
-            metric_info = MetricInfo(
-                id=metric.name,
-                name=metric.name,
-                description=metric.description,
-                relevant_columns=metric.relevant_columns,
-                alias=metric.alias,
+            aliases_switched = True
+            try:
+                await ValueESRepository(
+                    self.value_es_repository.client,
+                    index_name=target.es_indices["value"],
+                ).activate_alias(ValueESRepository.active_alias)
+            except Exception:
+                await self._restore_aliases(previous)
+                aliases_switched = False
+                raise
+            manifest = target.manifest
+            await self.meta_mysql_repository.replace_table_metadata(
+                [TableInfo(**item) for item in manifest["tables"]],
+                [ColumnInfo(**item) for item in manifest["columns"]],
             )
-            metric_infos.append(metric_info)
-            for column in metric.relevant_columns:
-                # ColumnMetric 单独表达“某个指标依赖某个字段”这层关系
-                column_metric = ColumnMetric(column_id=column, metric_id=metric.name)
-                column_metrics.append(column_metric)
-
-        # 指标本身和字段关系要放在同一笔事务里，避免只写入其中一部分
-        async with self.meta_mysql_repository.session.begin():
             await self.meta_mysql_repository.replace_metric_metadata(
-                metric_infos,
-                column_metrics,
+                [MetricInfo(**item) for item in manifest["metrics"]],
+                [ColumnMetric(**item) for item in manifest["column_metrics"]],
             )
+            await self._builds.set_active(environment, build_id)
+            await self._builds.session.commit()
+        except Exception:
+            await self._builds.session.rollback()
+            if aliases_switched:
+                await self._restore_aliases(previous)
+            raise
+        finally:
+            await self._builds.release_lock(environment)
+            await self._builds.session.commit()
 
-        return metric_infos
+    async def rollback(self) -> str:
+        """Activate the previously successful build and return its identifier."""
 
-    async def _save_metrics_to_qdrant(self, metric_infos: list[MetricInfo]):
-        """把指标元数据继续推进成可语义检索的 Qdrant 向量点"""
+        state = await self._builds.get_state(app_config.runtime.environment)
+        if state is None or state.previous_build_id is None:
+            raise KnowledgeBuildStateError("没有可回滚的上一成功版本")
+        previous_build_id = state.previous_build_id
+        await self._builds.session.commit()
+        await self.activate(previous_build_id)
+        return previous_build_id
 
-        points: list[dict[str, Any]] = []
-        for metric_info in metric_infos:
-            points.extend(
-                self._vector_points(
-                    collection_name=self.metric_qdrant_repository.collection_name,
-                    entity_id=metric_info.id,
-                    payload=asdict(metric_info),
-                    texts=[
-                        ("name", metric_info.name),
-                        ("description", metric_info.description),
-                        *[
-                            (f"alias:{index}", alias)
-                            for index, alias in enumerate(metric_info.alias)
-                        ],
-                    ],
-                )
+    async def cleanup(self) -> list[str]:
+        """Delete physical indexes except current and previous successful builds."""
+
+        environment = app_config.runtime.environment
+        await self._builds.acquire_lock(environment)
+        await self._builds.session.commit()
+        cleaned: list[str] = []
+        try:
+            state = await self._builds.get_state(environment)
+            keep_ids = (
+                {state.active_build_id, state.previous_build_id} - {None}
+                if state
+                else set()
             )
+            if len(keep_ids) < 2:
+                for successful_id in await self._builds.latest_successful_ids(limit=2):
+                    keep_ids.add(successful_id)
+                    if len(keep_ids) == 2:
+                        break
+            candidates = await self._builds.list_cleanup_candidates(keep_ids)
+            for build in candidates:
+                for collection_name in build.qdrant_collections.values():
+                    await ColumnQdrantRepository(
+                        self.column_qdrant_repository.client,
+                        collection_name=collection_name,
+                    ).delete_collection()
+                for index_name in build.es_indices.values():
+                    await ValueESRepository(
+                        self.value_es_repository.client,
+                        index_name=index_name,
+                    ).delete_index()
+                await self._builds.mark_cleaned(build.build_id)
+                cleaned.append(build.build_id)
+            await self._builds.session.commit()
+            return cleaned
+        except Exception:
+            await self._builds.session.rollback()
+            raise
+        finally:
+            await self._builds.release_lock(environment)
+            await self._builds.session.commit()
 
-        await self._replace_vector_index(self.metric_qdrant_repository, points)
+    @staticmethod
+    def manifest_digest(manifest: dict[str, Any]) -> str:
+        """Stable digest useful for idempotence assertions and audit output."""
 
-    async def build(self, config_path: Path):
-        """读取配置并依次构建 Meta MySQL Qdrant 和 ES 中的元数据索引"""
-        context = OmegaConf.load(config_path)
-        schema = OmegaConf.structured(MetaConfig)
-        meta_config: MetaConfig = OmegaConf.to_object(OmegaConf.merge(schema, context))
-
-        # 根据配置文件判断后续要进入哪条构建链路
-        if meta_config.tables:
-            # 将表信息和字段信息保存到 Meta MySQL
-            column_infos = await self._save_tables_to_meta_db(meta_config)
-            logger.info("保存表信息和字段信息到 Meta MySQL")
-            # 对字段信息建立向量索引
-            await self._save_column_info_to_qdrant(column_infos)
-            logger.info("为字段信息建立向量索引")
-            # 对指定的维度字段取值建立全文索引
-            await self._save_value_info_to_es(meta_config, column_infos)
-            logger.info("为字段取值建立全文索引")
-
-        # 根据配置文件同步指定的指标信息
-        if meta_config.metrics:
-            # 将指标信息和字段依赖关系保存到 Meta MySQL
-            metric_infos = await self._save_metrics_to_meta_db(meta_config)
-            logger.info("保存指标信息到数据库成功")
-
-            # 对指标信息建立向量索引
-            await self._save_metrics_to_qdrant(metric_infos)
-            logger.info("为指标信息建立向量索引成功")
+        payload = json.dumps(manifest, ensure_ascii=False, sort_keys=True).encode()
+        return hashlib.sha256(payload).hexdigest()
