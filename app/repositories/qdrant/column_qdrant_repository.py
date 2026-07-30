@@ -8,7 +8,7 @@ Repository 只关心集合存在和向量点如何稳定落库
 """
 
 from qdrant_client import AsyncQdrantClient
-from qdrant_client.http.models import PointStruct
+from qdrant_client.http.models import FieldCondition, Filter, MatchAny, PointStruct
 
 from app.config.app_config import app_config
 from app.entities.column_info import ColumnInfo
@@ -74,15 +74,28 @@ class ColumnQdrantRepository:
             )
 
     async def search(
-        self, embedding: list[float], score_threshold: float = 0.6, limit: int = 20
+        self,
+        embedding: list[float],
+        score_threshold: float = 0.6,
+        limit: int = 20,
+        *,
+        allowed_ids: frozenset[str] | None = None,
     ) -> list[SearchHit[ColumnInfo]]:
         """按向量相似度检索字段元数据，并保留底层相似度分数。"""
+        if allowed_ids is not None and not allowed_ids:
+            return []
+        query_filter = None
+        if allowed_ids is not None:
+            query_filter = Filter(
+                must=[FieldCondition(key="id", match=MatchAny(any=sorted(allowed_ids)))]
+            )
         async with observe_external("qdrant", "search_column"):
             result = await self.client.query_points(
                 collection_name=self.collection_name,
                 query=embedding,
                 limit=limit,
                 score_threshold=score_threshold,
+                query_filter=query_filter,
             )
         return [
             SearchHit(

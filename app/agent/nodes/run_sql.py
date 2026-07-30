@@ -23,12 +23,19 @@ async def run_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]):
         # 这里拿到的可能是 generate_sql 直接通过校验的 SQL，也可能是 correct_sql 覆盖后的 SQL
         sql = state["sql"]
         allowed_tables = {table["name"] for table in state["table_infos"]}
+        authorization = runtime.context["authorization"]
         dw_mysql_repository = runtime.context["dw_mysql_repository"]
 
         # 真实数据库访问统一封装在仓储层，节点只负责从状态取 SQL 并触发执行
         result = await dw_mysql_repository.run(
             sql,
             allowed_tables=allowed_tables,
+            allowed_columns=(
+                authorization.allowed_columns if authorization.enforced else None
+            ),
+            schema_columns=(
+                authorization.schema_columns if authorization.enforced else None
+            ),
         )
         audit_event(
             "sql_executed",

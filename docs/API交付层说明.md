@@ -14,28 +14,36 @@
 错误事件。中间件与流式生成器结束时都会恢复各自的上下文 Token，避免并发
 请求之间串号。
 
-## 3. 查询访问控制
+## 3. 身份与查询访问控制
 
-`POST /api/query` 支持 `X-API-Key` 请求头认证。开发和测试环境默认关闭认证，
-生产环境配置校验会强制要求 `API_AUTH_ENABLED=true`，且密钥不少于 32 个字符。
-密钥使用常量时间比较，日志和访问主体中只保留不可逆摘要，不记录原始值。
+认证模式为 `disabled | api_key | oidc`。开发和测试默认 `disabled`；生产环境
+强制 `AUTH_MODE=oidc` 和 `AUTHZ_MODE=enforce`。API Key 模式保留给可信服务兼容
+接入，密钥使用常量时间比较，日志和访问主体中只保留不可逆摘要。
+
+OIDC 模式验证 issuer、audience、签名以及 `exp/nbf/iat`。JWKS 按 TTL 缓存；未知
+`kid` 触发一次刷新，仍不存在时返回 401；JWKS 不可用且没有可用缓存时返回 503。
+浏览器登录由 oauth2-proxy 管理，后端从 `Authorization: Bearer` 接收 Access Token。
+
+身份通过后，系统在启动 LangGraph 前从 Meta MySQL 加载租户、角色和精确数据
+授权。主体不存在、租户不匹配或查询没有任何资源授权时返回 403。
 
 查询接口同时使用固定窗口限流，默认每个访问主体 60 秒内 60 次请求：
 
 ```text
-API_AUTH_ENABLED=false
+AUTH_MODE=disabled
+AUTHZ_MODE=disabled
 API_AUTH_KEY=
 API_RATE_LIMIT_REQUESTS=60
 API_RATE_LIMIT_WINDOW_SECONDS=60
 ```
 
-认证开启时，访问主体由 API Key 摘要标识；关闭时使用客户端地址。超过限制返回
+OIDC 限流键由 tenant 与 subject 组成；API Key 使用密钥摘要，关闭认证时使用
+客户端地址。超过限制返回
 HTTP 429 和 `Retry-After`。当前实现保存在单个应用进程内，适合本地开发和单实例
 部署；多进程或多副本部署应在 API 网关或 Redis 中使用共享限流状态。
 
-API Key 是服务端密钥，不应写入浏览器构建产物。生产环境中的 Web 前端应通过
-同源 BFF 或 API 网关完成用户认证，再由可信服务注入 `X-API-Key`；当前前端
-直连模式仅适用于关闭认证的本地开发环境。
+API Key 是服务端密钥，不写入浏览器构建产物。生产 Web 前端通过同源网关和
+oauth2-proxy 登录，浏览器仅保存 Secure、HttpOnly、SameSite Cookie。
 
 健康检查不要求 API Key，保证容器和负载均衡器可以持续探测。
 
@@ -43,10 +51,10 @@ API Key 是服务端密钥，不应写入浏览器构建产物。生产环境中
 
 正常事件继续使用原有 `progress` 和 `result` 协议。工作流异常时，服务端日志
 只记录固定错误分类和 `request_id`，不记录原始异常正文或堆栈；客户端只收到
-脱敏错误和 `request_id`：
+脱敏错误、稳定 `code` 和 `request_id`：
 
 ```text
-data: {"type":"error","message":"查询处理失败，请使用 request_id 联系管理员。","request_id":"..."}
+data: {"type":"error","code":"dependency_unavailable","message":"查询处理失败，请使用 request_id 联系管理员。","request_id":"..."}
 ```
 
 客户端断开触发的 `CancelledError` 会继续向上传播，不会被误包装成业务错误。
@@ -74,7 +82,7 @@ Elasticsearch 和 Embedding 状态只通过受保护的 `/api/diagnostics` 返�
 
 `.github/workflows/ci.yml` 包含两个独立任务：
 
-- backend：Ruff、格式、117 个测试、Prompt 离线评测、召回评测集校验；
+- backend：Ruff、格式、自动化测试、Prompt 离线评测、召回评测集校验；
 - frontend：锁文件安装、TypeScript 检查和 Vite 生产构建。
 
 外部服务在线评测不进入默认 PR 门禁，避免 CI 依赖生产密钥和长生命周期服务。

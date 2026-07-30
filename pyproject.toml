@@ -5,6 +5,7 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "alembic>=1.16,<2",
     "asyncmy>=0.2.11",
     "cryptography>=46.0.7",
     "elasticsearch[async]>=8,<9",
@@ -20,6 +21,7 @@ dependencies = [
     "loguru>=0.7.3",
     "omegaconf>=2.3.0",
     "prometheus-client>=0.23,<1",
+    "pyjwt[crypto]>=2.10,<3",
     "pydantic>=2.12.0",
     "python-dotenv>=1.2.2",
     "pyyaml>=6.0.3",

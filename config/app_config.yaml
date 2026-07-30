@@ -90,10 +90,23 @@ sql_execution:
   max_correction_attempts: ${oc.env:SQL_MAX_CORRECTION_ATTEMPTS,2}
 
 api_access:
-  enabled: ${oc.env:API_AUTH_ENABLED,false}
+  mode: ${oc.env:AUTH_MODE,disabled}
   api_key: ${oc.env:API_AUTH_KEY,''}
+  api_key_tenant: ${oc.env:API_KEY_TENANT,service}
+  operations_api_key: ${oc.env:OPERATIONS_API_KEY,''}
+  oidc:
+    issuer: ${oc.env:OIDC_ISSUER,''}
+    audience: ${oc.env:OIDC_AUDIENCE,''}
+    jwks_url: ${oc.env:OIDC_JWKS_URL,''}
+    tenant_claim: ${oc.env:OIDC_TENANT_CLAIM,tenant_id}
+    clock_skew_seconds: ${oc.env:OIDC_CLOCK_SKEW_SECONDS,30}
+    jwks_cache_seconds: ${oc.env:OIDC_JWKS_CACHE_SECONDS,300}
+    http_timeout_seconds: ${oc.env:OIDC_HTTP_TIMEOUT_SECONDS,5}
   rate_limit_requests: ${oc.env:API_RATE_LIMIT_REQUESTS,60}
   rate_limit_window_seconds: ${oc.env:API_RATE_LIMIT_WINDOW_SECONDS,60}
+
+authorization:
+  mode: ${oc.env:AUTHZ_MODE,disabled}
 
 observability:
   enabled: ${oc.env:OBSERVABILITY_ENABLED,true}

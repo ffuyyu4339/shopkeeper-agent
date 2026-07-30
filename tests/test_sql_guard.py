@@ -87,3 +87,107 @@ def test_guard_rejects_other_schema_even_when_table_name_matches() -> None:
             "SELECT * FROM other.fact_order",
             allowed_tables={"fact_order"},
         )
+
+
+@pytest.fixture
+def field_policy() -> tuple[dict[str, frozenset[str]], dict[str, frozenset[str]]]:
+    allowed = {
+        "fact_order": frozenset({"order_id", "date_id", "order_amount"}),
+        "dim_date": frozenset({"date_id", "year"}),
+    }
+    schema = {
+        "fact_order": frozenset({"order_id", "date_id", "customer_id", "order_amount"}),
+        "dim_date": frozenset({"date_id", "year", "quarter"}),
+    }
+    return allowed, schema
+
+
+def test_guard_resolves_aliases_and_authorized_columns(guard, field_policy) -> None:
+    allowed, schema = field_policy
+    sql = (
+        "SELECT f.order_amount, d.year FROM fact_order f "
+        "JOIN dim_date d ON f.date_id = d.date_id"
+    )
+
+    assert (
+        guard.validate(
+            sql,
+            allowed_tables={"fact_order", "dim_date"},
+            allowed_columns=allowed,
+            schema_columns=schema,
+        )
+        == sql
+    )
+
+
+def test_guard_rejects_unauthorized_and_ambiguous_columns(guard, field_policy) -> None:
+    allowed, schema = field_policy
+    for sql, message in (
+        ("SELECT customer_id FROM fact_order", "未授权字段"),
+        (
+            "SELECT date_id FROM fact_order f JOIN dim_date d ON f.date_id=d.date_id",
+            "归属不明确",
+        ),
+    ):
+        with pytest.raises(SQLSafetyError, match=message):
+            guard.validate(
+                sql,
+                allowed_tables={"fact_order", "dim_date"},
+                allowed_columns=allowed,
+                schema_columns=schema,
+            )
+
+
+def test_guard_allows_cte_derived_from_authorized_fields(guard, field_policy) -> None:
+    allowed, schema = field_policy
+    sql = (
+        "WITH totals AS (SELECT order_amount FROM fact_order) "
+        "SELECT order_amount FROM totals"
+    )
+
+    assert (
+        guard.validate(
+            sql,
+            allowed_tables={"fact_order"},
+            allowed_columns=allowed,
+            schema_columns=schema,
+        )
+        == sql
+    )
+
+
+def test_guard_rejects_cte_derived_from_unauthorized_field(guard, field_policy) -> None:
+    allowed, schema = field_policy
+
+    with pytest.raises(SQLSafetyError, match="未授权字段"):
+        guard.validate(
+            "WITH private AS (SELECT customer_id FROM fact_order) "
+            "SELECT customer_id FROM private",
+            allowed_tables={"fact_order"},
+            allowed_columns=allowed,
+            schema_columns=schema,
+        )
+
+
+def test_guard_rejects_select_star_without_full_column_grant(
+    guard, field_policy
+) -> None:
+    allowed, schema = field_policy
+
+    with pytest.raises(SQLSafetyError, match=r"SELECT \*"):
+        guard.validate(
+            "SELECT * FROM fact_order",
+            allowed_tables={"fact_order"},
+            allowed_columns=allowed,
+            schema_columns=schema,
+        )
+
+    assert (
+        guard.validate(
+            "SELECT COUNT(*) FROM fact_order",
+            allowed_tables={"fact_order"},
+            allowed_columns=allowed,
+            schema_columns=schema,
+        )
+        == "SELECT COUNT(*) FROM fact_order"
+    )

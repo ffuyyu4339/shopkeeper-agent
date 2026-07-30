@@ -61,15 +61,31 @@ class ValueESRepository:
             await self.client.bulk(operations=batch_operations)
 
     async def search(
-        self, keyword: str, score_threshold: float = 0.6, limit: int = 20
+        self,
+        keyword: str,
+        score_threshold: float = 0.6,
+        limit: int = 20,
+        *,
+        allowed_column_ids: frozenset[str] | None = None,
     ) -> list[SearchHit[ValueInfo]]:
         """按关键词全文检索字段取值，并保留 Elasticsearch 分数。"""
+
+        if allowed_column_ids is not None and not allowed_column_ids:
+            return []
+        query: dict = {"match": {"value": keyword}}
+        if allowed_column_ids is not None:
+            query = {
+                "bool": {
+                    "must": [query],
+                    "filter": [{"terms": {"column_id": sorted(allowed_column_ids)}}],
+                }
+            }
 
         async with observe_external("elasticsearch", "search_value"):
             resp = await self.client.search(
                 index=self.index_name,
                 # value 字段启用了 IK 分词，match 查询可以处理中文短语和枚举值匹配
-                query={"match": {"value": keyword}},
+                query=query,
                 size=limit,
                 # 过滤掉相关度过低的命中，避免把明显无关的取值带入后续上下文
                 min_score=score_threshold,
