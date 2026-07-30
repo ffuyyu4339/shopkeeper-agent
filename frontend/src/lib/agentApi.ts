@@ -11,6 +11,17 @@ type QueryOptions = {
   onEvent: (event: AgentEvent) => void;
 };
 
+export class AgentApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+    public readonly code?: string,
+  ) {
+    super(message);
+    this.name = "AgentApiError";
+  }
+}
+
 export async function streamQuery(query: string, options: QueryOptions) {
   const response = await fetch(`${API_BASE_URL}/api/query`, {
     method: "POST",
@@ -23,7 +34,17 @@ export async function streamQuery(query: string, options: QueryOptions) {
   });
 
   if (!response.ok) {
-    throw new Error(`接口请求失败：HTTP ${response.status}`);
+    let detail: { message?: string; code?: string } = {};
+    try {
+      detail = (await response.json()) as typeof detail;
+    } catch {
+      // 非 JSON 网关错误仍保留 HTTP 状态，避免掩盖真实故障。
+    }
+    throw new AgentApiError(
+      response.status,
+      detail.message ?? `接口请求失败：HTTP ${response.status}`,
+      detail.code,
+    );
   }
 
   if (!response.body) {
@@ -57,7 +78,7 @@ export async function streamQuery(query: string, options: QueryOptions) {
   }
 }
 
-function parseSseChunk(chunk: string): AgentEvent | null {
+export function parseSseChunk(chunk: string): AgentEvent | null {
   const payload = chunk
     .split("\n")
     .filter((line) => line.startsWith("data:"))

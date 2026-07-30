@@ -67,6 +67,16 @@ SQL_CORRECTIONS = Counter(
     "SQL correction outcomes.",
     ("outcome",),
 )
+SQL_OUTCOMES = Counter(
+    "shopkeeper_sql_outcomes_total",
+    "SQL validation and execution outcomes.",
+    ("operation", "outcome", "error_category"),
+)
+AUTHORIZATION_DECISIONS = Counter(
+    "shopkeeper_authorization_decisions_total",
+    "Authorization decisions with bounded labels.",
+    ("mode", "decision"),
+)
 
 
 def render_metrics() -> tuple[bytes, str]:

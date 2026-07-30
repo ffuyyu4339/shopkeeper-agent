@@ -1,0 +1,31 @@
+groups:
+  - name: shopkeeper-agent
+    rules:
+      - alert: ShopkeeperHighHttpErrorRate
+        expr: sum(rate(shopkeeper_http_requests_total{status_class=~"5.."}[5m])) / clamp_min(sum(rate(shopkeeper_http_requests_total[5m])), 0.001) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "问数 API 5xx 比例持续高于 5%"
+      - alert: ShopkeeperDependencyDown
+        expr: shopkeeper_dependency_up == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "问数服务外部依赖不可用"
+      - alert: ShopkeeperQueryP95Slow
+        expr: histogram_quantile(0.95, sum by (le) (rate(shopkeeper_query_stream_duration_seconds_bucket[10m]))) > 10
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "问数流式查询 P95 超过 10 秒"
+      - alert: ShopkeeperAuthorizationDenialsSpike
+        expr: sum(rate(shopkeeper_authorization_decisions_total{decision="deny"}[5m])) > 0.2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "授权拒绝速率异常升高"

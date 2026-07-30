@@ -27,6 +27,7 @@ from app.api.routers.query_router import query_router
 from app.config.app_config import app_config
 from app.core.context import request_id_ctx_var
 from app.observability.metrics import HTTP_DURATION, HTTP_REQUESTS
+from app.observability.tracing import configure_tracing, safe_attributes, tracer
 
 REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 
@@ -41,6 +42,10 @@ def _select_request_id(request: Request) -> str:
 def create_app(*, lifespan_handler=lifespan) -> FastAPI:
     """创建应用实例；测试可关闭真实基础设施生命周期。"""
 
+    configure_tracing(
+        app_config.observability,
+        service_name=app_config.runtime.app_name,
+    )
     application = FastAPI(
         title=app_config.runtime.app_name,
         version="0.1.0",
@@ -63,10 +68,17 @@ def create_app(*, lifespan_handler=lifespan) -> FastAPI:
         token = request_id_ctx_var.set(request_id)
         status_code = 500
         try:
-            response = await call_next(request)
-            status_code = response.status_code
-            response.headers["X-Request-ID"] = request_id
-            return response
+            with tracer().start_as_current_span(
+                "http.request",
+                attributes=safe_attributes(**{"http.method": request.method}),
+            ) as span:
+                response = await call_next(request)
+                status_code = response.status_code
+                route = getattr(request.scope.get("route"), "path", "unmatched")
+                span.set_attribute("http.route", route)
+                span.set_attribute("http.status_code", status_code)
+                response.headers["X-Request-ID"] = request_id
+                return response
         finally:
             if (
                 app_config.observability.enabled

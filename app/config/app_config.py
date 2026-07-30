@@ -193,6 +193,9 @@ class ObservabilityConfig(FrozenConfigModel):
     health_timeout_seconds: float = Field(gt=0, le=30)
     health_cache_ttl_seconds: float = Field(gt=0, le=300)
     slow_query_threshold_seconds: float = Field(gt=0, le=300)
+    tracing_enabled: bool = False
+    otlp_endpoint: str = ""
+    trace_sample_ratio: float = Field(default=0.1, ge=0, le=1)
 
 
 class AppConfig(FrozenConfigModel):

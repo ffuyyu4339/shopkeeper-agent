@@ -9,6 +9,7 @@ from app.evals.prompt_eval import (
     run_prompt_evals,
     score_prompt_output,
 )
+from app.evals.reporting import build_report_metadata
 
 PROJECT_ROOT = Path(__file__).parents[1]
 EVAL_SUITE = PROJECT_ROOT / "resources" / "evals" / "prompt_cases.yaml"
@@ -19,8 +20,8 @@ def test_offline_eval_suite_passes_all_contracts() -> None:
 
     report = run_prompt_evals(suite, mode="offline")
 
-    assert report.total == 10
-    assert report.passed == 10
+    assert report.total == 11
+    assert report.passed == 11
     assert report.failed == 0
     assert report.score == 1
 
@@ -46,7 +47,7 @@ def test_eval_suite_can_filter_single_prompt() -> None:
 
     report = run_prompt_evals(suite, mode="offline", prompt_name="generate_sql")
 
-    assert report.total == 2
+    assert report.total == 3
     assert all(case.prompt == "generate_sql" for case in report.cases)
 
 
@@ -71,3 +72,12 @@ def test_live_scorer_checks_sql_requirements() -> None:
     checks = score_prompt_output(case, sql)
 
     assert checks == ["sql_contains", "sql_excludes"]
+
+
+def test_eval_report_metadata_is_reproducible_and_secret_free() -> None:
+    metadata = build_report_metadata(suite_path=EVAL_SUITE)
+
+    assert len(metadata["prompt_sha"]) == 16
+    assert len(metadata["suite_sha"]) == 16
+    assert metadata["model"]["name"] == "Pro/zai-org/GLM-5.1"
+    assert "api_key" not in str(metadata).casefold()
