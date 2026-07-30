@@ -9,7 +9,9 @@ from langgraph.runtime import Runtime
 
 from app.agent.context import DataAgentContext
 from app.agent.state import DataAgentState
+from app.observability.errors import classify_error
 from app.observability.logging import audit_event, log_failure, sql_fingerprint
+from app.observability.metrics import SQL_OUTCOMES, SQL_RESULT_ROWS
 
 
 async def run_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]):
@@ -44,10 +46,13 @@ async def run_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]):
             sql_fingerprint=sql_fingerprint(sql),
             row_count=len(result),
         )
+        SQL_OUTCOMES.labels("run", "success", "none").inc()
+        SQL_RESULT_ROWS.observe(len(result))
         writer({"type": "progress", "step": step, "status": "success"})
         writer({"type": "result", "data": result})
 
     except Exception as e:
+        SQL_OUTCOMES.labels("run", "error", classify_error(e)).inc()
         log_failure("agent", "run_sql", e)
         writer({"type": "progress", "step": step, "status": "error"})
         raise

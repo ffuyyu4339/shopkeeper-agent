@@ -16,6 +16,7 @@ from app.observability.metrics import (
     EXTERNAL_OPERATION_DURATION,
     EXTERNAL_OPERATIONS,
 )
+from app.observability.tracing import safe_attributes, tracer
 
 T = TypeVar("T")
 
@@ -25,16 +26,28 @@ async def observe_external(
     service: str,
     operation: str,
 ) -> AsyncIterator[None]:
-    if not (
-        app_config.observability.enabled and app_config.observability.metrics_enabled
-    ):
+    if not app_config.observability.enabled:
         yield
         return
     started = time.perf_counter()
     outcome = "success"
     error_category = "none"
     try:
-        yield
+        with tracer().start_as_current_span(
+            f"{service}.{operation}",
+            attributes=safe_attributes(component=service, operation=operation),
+        ) as span:
+            try:
+                yield
+            except BaseException as error:
+                span.set_attributes(
+                    safe_attributes(
+                        outcome="error", **{"error.category": classify_error(error)}
+                    )
+                )
+                raise
+            else:
+                span.set_attribute("outcome", "success")
     except asyncio.CancelledError:
         outcome = "cancelled"
         error_category = "cancelled"
@@ -45,15 +58,16 @@ async def observe_external(
         raise
     finally:
         duration = time.perf_counter() - started
-        EXTERNAL_OPERATIONS.labels(
-            service,
-            operation,
-            outcome,
-            error_category,
-        ).inc()
-        EXTERNAL_OPERATION_DURATION.labels(service, operation, outcome).observe(
-            duration
-        )
+        if app_config.observability.metrics_enabled:
+            EXTERNAL_OPERATIONS.labels(
+                service,
+                operation,
+                outcome,
+                error_category,
+            ).inc()
+            EXTERNAL_OPERATION_DURATION.labels(service, operation, outcome).observe(
+                duration
+            )
 
 
 def observe_agent_node(
@@ -68,7 +82,22 @@ def observe_agent_node(
         outcome = "success"
         error_category = "none"
         try:
-            return await function(*args, **kwargs)
+            with tracer().start_as_current_span(
+                f"agent.{node}",
+                attributes=safe_attributes(component="agent", operation=node),
+            ) as span:
+                try:
+                    result = await function(*args, **kwargs)
+                except BaseException as error:
+                    span.set_attributes(
+                        safe_attributes(
+                            outcome="error",
+                            **{"error.category": classify_error(error)},
+                        )
+                    )
+                    raise
+                span.set_attribute("outcome", "success")
+                return result
         except asyncio.CancelledError:
             outcome = "cancelled"
             error_category = "cancelled"

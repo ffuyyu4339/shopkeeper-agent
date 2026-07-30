@@ -74,6 +74,9 @@ services:
       APP_ENV: production
       LOG_FILE_ENABLE: "false"
       LOG_STRUCTURED: "true"
+      TRACING_ENABLED: "${TRACING_ENABLED:-false}"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
+      OTEL_TRACE_SAMPLE_RATIO: "${OTEL_TRACE_SAMPLE_RATIO:-0.1}"
       AUTH_MODE: oidc
       AUTHZ_MODE: enforce
       OIDC_ISSUER: "${PUBLIC_BASE_URL:?PUBLIC_BASE_URL is required}/realms/shopkeeper"

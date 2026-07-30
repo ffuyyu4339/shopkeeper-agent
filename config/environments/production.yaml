@@ -9,3 +9,6 @@ logging:
     level: INFO
   console:
     level: INFO
+
+observability:
+  tracing_enabled: ${oc.env:TRACING_ENABLED,false}

@@ -5,6 +5,7 @@ import asyncio
 import json
 from pathlib import Path
 
+from app.evals.reporting import build_report_metadata
 from app.evals.retrieval_eval import (
     RetrievalEvalSuite,
     describe_retrieval_suite,
@@ -41,7 +42,14 @@ def main() -> None:
         payload = report.model_dump()
         exit_code = 0 if report.passed else 1
 
-    serialized = json.dumps(payload, ensure_ascii=False, indent=2)
+    serialized = json.dumps(
+        {
+            "metadata": build_report_metadata(suite_path=args.suite),
+            "report": payload,
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
     print(serialized)
     if args.output:
         output_path = Path(args.output)

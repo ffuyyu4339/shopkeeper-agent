@@ -58,6 +58,9 @@ speed-measure-plugin*.json
 /reports/
 /connect.lock
 /coverage
+**/coverage/
+**/playwright-report/
+**/test-results/
 /libpeerconnection.log
 npm-debug.log
 yarn-error.log

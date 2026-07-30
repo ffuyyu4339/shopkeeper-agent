@@ -19,6 +19,7 @@ from app.models.access import (
 from app.models.column_info import ColumnInfoMySQL
 from app.models.table_info import TableInfoMySQL
 from app.observability.logging import audit_event
+from app.observability.metrics import AUTHORIZATION_DECISIONS
 
 
 @dataclass(frozen=True)
@@ -217,6 +218,7 @@ class AuthorizationService:
         repository: AccessPolicyRepository | None,
     ) -> AuthorizedAccess:
         if self.config.mode == "disabled":
+            AUTHORIZATION_DECISIONS.labels("disabled", "allow").inc()
             return AuthorizedAccess(
                 principal=principal,
                 authorization=AuthorizationContext.unrestricted(principal),
@@ -228,6 +230,7 @@ class AuthorizationService:
             loaded = await repository.load(principal)
         except APIError as error:
             if self.config.mode == "enforce":
+                AUTHORIZATION_DECISIONS.labels("enforce", "deny").inc()
                 raise
             self._report(principal, decision=error.code)
             return AuthorizedAccess(
@@ -237,6 +240,7 @@ class AuthorizationService:
 
         if loaded is None:
             if self.config.mode == "enforce":
+                AUTHORIZATION_DECISIONS.labels("enforce", "deny").inc()
                 raise APIError(
                     status_code=status.HTTP_403_FORBIDDEN,
                     code="authorization_denied",
@@ -250,11 +254,13 @@ class AuthorizationService:
 
         enriched = principal.with_access(roles=loaded.roles, scopes=loaded.scopes)
         if self.config.mode == "report_only":
+            AUTHORIZATION_DECISIONS.labels("report_only", "would_allow").inc()
             self._report(enriched, decision="would_allow")
             return AuthorizedAccess(
                 principal=enriched,
                 authorization=AuthorizationContext.unrestricted(enriched),
             )
+        AUTHORIZATION_DECISIONS.labels("enforce", "allow").inc()
         return AuthorizedAccess(
             principal=enriched,
             authorization=AuthorizationContext(

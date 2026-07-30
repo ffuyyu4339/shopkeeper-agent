@@ -1,0 +1,17 @@
+{
+  "title": "Shopkeeper Agent / Production",
+  "uid": "shopkeeper-agent",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "tags": ["shopkeeper", "agent"],
+  "time": {"from": "now-6h", "to": "now"},
+  "panels": [
+    {"id": 1, "type": "timeseries", "title": "HTTP request rate", "targets": [{"expr": "sum by (status_class) (rate(shopkeeper_http_requests_total[5m]))", "legendFormat": "{{status_class}}"}], "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0}},
+    {"id": 2, "type": "timeseries", "title": "Query latency P50/P95", "targets": [{"expr": "histogram_quantile(0.50, sum by (le) (rate(shopkeeper_query_stream_duration_seconds_bucket[5m])))", "legendFormat": "p50"}, {"expr": "histogram_quantile(0.95, sum by (le) (rate(shopkeeper_query_stream_duration_seconds_bucket[5m])))", "legendFormat": "p95"}], "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0}},
+    {"id": 3, "type": "timeseries", "title": "External dependency latency P95", "targets": [{"expr": "histogram_quantile(0.95, sum by (le, service) (rate(shopkeeper_external_operation_duration_seconds_bucket[5m])))", "legendFormat": "{{service}}"}], "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8}},
+    {"id": 4, "type": "timeseries", "title": "SQL outcomes", "targets": [{"expr": "sum by (operation, outcome) (rate(shopkeeper_sql_outcomes_total[5m]))", "legendFormat": "{{operation}} / {{outcome}}"}], "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8}},
+    {"id": 5, "type": "stat", "title": "Dependency health", "targets": [{"expr": "min(shopkeeper_dependency_up)", "legendFormat": "all up"}], "gridPos": {"h": 6, "w": 8, "x": 0, "y": 16}},
+    {"id": 6, "type": "timeseries", "title": "Authorization decisions", "targets": [{"expr": "sum by (mode, decision) (rate(shopkeeper_authorization_decisions_total[5m]))", "legendFormat": "{{mode}} / {{decision}}"}], "gridPos": {"h": 6, "w": 16, "x": 8, "y": 16}}
+  ]
+}

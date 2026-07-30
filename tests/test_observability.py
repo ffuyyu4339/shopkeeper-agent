@@ -10,6 +10,7 @@ from app.config.app_config import ObservabilityConfig, app_config
 from app.observability.health import DependencyHealthService
 from app.observability.instrumentation import observe_agent_node
 from app.observability.logging import sql_fingerprint
+from app.observability.tracing import configure_tracing, safe_attributes
 
 
 def observability_config(**overrides) -> ObservabilityConfig:
@@ -108,3 +109,28 @@ def test_sql_fingerprint_does_not_expose_sql() -> None:
 
     assert len(fingerprint) == 16
     assert "secret_column" not in fingerprint
+
+
+def test_trace_attributes_drop_sensitive_and_high_cardinality_values() -> None:
+    attributes = safe_attributes(
+        component="sql",
+        operation="validate",
+        outcome="success",
+        sql="SELECT secret FROM users",
+        tenant_id="tenant-private",
+    )
+
+    assert attributes == {
+        "component": "sql",
+        "operation": "validate",
+        "outcome": "success",
+    }
+
+
+def test_disabled_tracing_does_not_replace_global_provider() -> None:
+    assert (
+        configure_tracing(
+            observability_config(tracing_enabled=False), service_name="unit-test"
+        )
+        is False
+    )

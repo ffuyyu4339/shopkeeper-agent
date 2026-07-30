@@ -17,7 +17,9 @@ export type ResultEvent = {
 
 export type ErrorEvent = {
   type: "error";
+  code?: string;
   message: string;
+  request_id?: string;
 };
 
 export type AgentEvent = ProgressEvent | ResultEvent | ErrorEvent;

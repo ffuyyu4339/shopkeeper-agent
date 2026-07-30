@@ -11,6 +11,7 @@ from app.agent.context import DataAgentContext
 from app.agent.state import DataAgentState
 from app.observability.errors import classify_error
 from app.observability.logging import audit_event, log_failure, sql_fingerprint
+from app.observability.metrics import SQL_OUTCOMES
 from app.repositories.mysql.dw.dw_mysql_repository import DWMySQLRepository
 
 
@@ -50,6 +51,7 @@ async def validate_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]
                 outcome="success",
                 sql_fingerprint=sql_fingerprint(sql),
             )
+            SQL_OUTCOMES.labels("validate", "success", "none").inc()
             return {"error": None}
         except Exception as e:
             # 不抛出异常中断图执行，而是把错误写入状态，供条件分支进入 correct_sql
@@ -62,6 +64,7 @@ async def validate_sql(state: DataAgentState, runtime: Runtime[DataAgentContext]
                 error_type=type(e).__name__,
                 sql_fingerprint=sql_fingerprint(sql),
             )
+            SQL_OUTCOMES.labels("validate", "error", classify_error(e)).inc()
             writer({"type": "progress", "step": step, "status": "success"})
             return {"error": str(e)}
 
