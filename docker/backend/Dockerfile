@@ -7,6 +7,7 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never
 RUN apt-get -o Acquire::Retries=5 update && \
+    apt-get -o Acquire::Retries=5 upgrade --no-install-recommends --yes && \
     apt-get -o Acquire::Retries=5 install --no-install-recommends --yes gcc libc6-dev && \
     rm -rf /var/lib/apt/lists/*
 WORKDIR /app
@@ -18,7 +19,10 @@ FROM python:3.14.4-slim-bookworm AS runtime
 ENV PATH=/app/.venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
-RUN groupadd --gid 10001 app && \
+RUN apt-get -o Acquire::Retries=5 update && \
+    apt-get -o Acquire::Retries=5 upgrade --no-install-recommends --yes && \
+    rm -rf /var/lib/apt/lists/* && \
+    groupadd --gid 10001 app && \
     useradd --uid 10001 --gid app --no-create-home --home-dir /app app
 WORKDIR /app
 COPY --from=builder --chown=app:app /app/.venv /app/.venv
