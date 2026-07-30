@@ -11,7 +11,12 @@ from pydantic import ValidationError
 from starlette.requests import Request
 
 from app.api.errors import APIError
-from app.api.security import AuthenticationService, InMemoryRateLimiter, JWKSCache
+from app.api.security import (
+    AuthenticationService,
+    InMemoryRateLimiter,
+    JWKSCache,
+    RedisFixedWindowRateLimiter,
+)
 from app.config.app_config import APIAccessConfig, OIDCConfig
 
 
@@ -190,3 +195,50 @@ def test_rate_limiter_returns_retry_after() -> None:
 
     assert exc_info.value.status_code == 429
     assert int(exc_info.value.headers["Retry-After"]) >= 1
+
+
+def test_redis_rate_limiter_uses_shared_atomic_counter() -> None:
+    class FakeRedis:
+        def __init__(self):
+            self.calls = []
+            self.results = [(1, 60), (2, 59)]
+
+        async def eval(self, *args):
+            self.calls.append(args)
+            return self.results.pop(0)
+
+    class FakeManager:
+        def __init__(self):
+            self.client = FakeRedis()
+
+        def get_client(self):
+            return self.client
+
+    manager = FakeManager()
+    limiter = RedisFixedWindowRateLimiter(
+        requests=1, window_seconds=60, manager=manager
+    )
+
+    asyncio.run(limiter.acquire("tenant-a:user-a"))
+    with pytest.raises(APIError) as exc_info:
+        asyncio.run(limiter.acquire("tenant-a:user-a"))
+
+    assert exc_info.value.status_code == 429
+    assert exc_info.value.headers["Retry-After"] == "59"
+    assert manager.client.calls[0][2] == "shopkeeper:rate:tenant-a:user-a"
+
+
+def test_redis_rate_limiter_fails_closed_when_redis_is_unavailable() -> None:
+    class FailingManager:
+        def get_client(self):
+            raise ConnectionError("redis unavailable")
+
+    limiter = RedisFixedWindowRateLimiter(
+        requests=10, window_seconds=60, manager=FailingManager()
+    )
+
+    with pytest.raises(APIError) as exc_info:
+        asyncio.run(limiter.acquire("tenant-a:user-a"))
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.code == "dependency_unavailable"

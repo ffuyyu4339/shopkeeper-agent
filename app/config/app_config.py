@@ -21,6 +21,7 @@ EnvironmentName = Literal["development", "test", "production"]
 LogLevel = Literal["TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"]
 AuthMode = Literal["disabled", "api_key", "oidc"]
 AuthzMode = Literal["disabled", "report_only", "enforce"]
+RateLimitBackend = Literal["memory", "redis"]
 
 project_root = Path(__file__).parents[2]
 config_dir = project_root / "config"
@@ -140,12 +141,22 @@ class OIDCConfig(FrozenConfigModel):
     http_timeout_seconds: float = Field(default=5, gt=0, le=30)
 
 
+class RedisConfig(FrozenConfigModel):
+    host: str = Field(min_length=1)
+    port: int = Field(ge=1, le=65535)
+    database: int = Field(default=0, ge=0, le=15)
+    password: SecretStr = SecretStr("")
+    ssl: bool = False
+    socket_timeout_seconds: float = Field(default=2, gt=0, le=30)
+
+
 class APIAccessConfig(FrozenConfigModel):
     mode: AuthMode = "disabled"
     api_key: SecretStr = SecretStr("")
     api_key_tenant: str = Field(default="service", min_length=1)
     operations_api_key: SecretStr = SecretStr("")
     oidc: OIDCConfig = OIDCConfig()
+    rate_limit_backend: RateLimitBackend = "memory"
     rate_limit_requests: int = Field(gt=0, le=10_000)
     rate_limit_window_seconds: int = Field(gt=0, le=3600)
 
@@ -192,6 +203,7 @@ class AppConfig(FrozenConfigModel):
     qdrant: QdrantConfig
     embedding: EmbeddingConfig
     es: ESConfig
+    redis: RedisConfig
     retrieval: RetrievalConfig
     sql_execution: SQLExecutionConfig
     api_access: APIAccessConfig
@@ -225,6 +237,8 @@ class AppConfig(FrozenConfigModel):
                 raise ValueError("生产环境必须设置 AUTH_MODE=oidc")
             if self.authorization.mode != "enforce":
                 raise ValueError("生产环境必须设置 AUTHZ_MODE=enforce")
+            if self.api_access.rate_limit_backend != "redis":
+                raise ValueError("生产环境必须设置 RATE_LIMIT_BACKEND=redis")
         return self
 
 

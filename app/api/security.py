@@ -12,8 +12,10 @@ import httpx
 import jwt
 from fastapi import Request, Security, status
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
+from redis.exceptions import RedisError
 
 from app.api.errors import APIError
+from app.clients.redis_client_manager import RedisClientManager, redis_client_manager
 from app.config.app_config import APIAccessConfig, OIDCConfig, app_config
 from app.observability.metrics import ACCESS_REJECTIONS
 
@@ -86,6 +88,59 @@ class InMemoryRateLimiter:
                     headers={"Retry-After": str(retry_after)},
                 )
             window.count += 1
+
+
+class RedisFixedWindowRateLimiter:
+    """Atomic fixed-window counter shared by every backend replica."""
+
+    _script = """
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+local ttl = redis.call('TTL', KEYS[1])
+return {count, ttl}
+"""
+
+    def __init__(
+        self,
+        *,
+        requests: int,
+        window_seconds: int,
+        manager: RedisClientManager,
+    ) -> None:
+        self.requests = requests
+        self.window_seconds = window_seconds
+        self.manager = manager
+
+    async def acquire(self, identity: str) -> None:
+        key = f"shopkeeper:rate:{identity}"
+        try:
+            count, ttl = await self.manager.get_client().eval(
+                self._script,
+                1,
+                key,
+                self.window_seconds,
+            )
+        except (RedisError, OSError, ConnectionError) as error:
+            raise APIError(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                code="dependency_unavailable",
+                message="查询限流服务暂时不可用。",
+            ) from error
+        if int(count) <= self.requests:
+            return
+        if (
+            app_config.observability.enabled
+            and app_config.observability.metrics_enabled
+        ):
+            ACCESS_REJECTIONS.labels("rate_limit").inc()
+        raise APIError(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            code="rate_limited",
+            message="请求过于频繁，请稍后重试。",
+            headers={"Retry-After": str(max(1, int(ttl)))},
+        )
 
 
 class JWKSCache:
@@ -258,10 +313,17 @@ class AuthenticationService:
 
 
 authentication_service = AuthenticationService(app_config.api_access)
-query_rate_limiter = InMemoryRateLimiter(
-    requests=app_config.api_access.rate_limit_requests,
-    window_seconds=app_config.api_access.rate_limit_window_seconds,
-)
+if app_config.api_access.rate_limit_backend == "redis":
+    query_rate_limiter = RedisFixedWindowRateLimiter(
+        requests=app_config.api_access.rate_limit_requests,
+        window_seconds=app_config.api_access.rate_limit_window_seconds,
+        manager=redis_client_manager,
+    )
+else:
+    query_rate_limiter = InMemoryRateLimiter(
+        requests=app_config.api_access.rate_limit_requests,
+        window_seconds=app_config.api_access.rate_limit_window_seconds,
+    )
 
 
 async def authenticate_request(

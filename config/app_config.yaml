@@ -61,6 +61,14 @@ es:
   password: ${oc.env:ES_PASSWORD,''}
   request_timeout: ${oc.env:ES_REQUEST_TIMEOUT,30}
 
+redis:
+  host: ${oc.env:REDIS_HOST,127.0.0.1}
+  port: ${oc.env:REDIS_PORT,6379}
+  database: ${oc.env:REDIS_DATABASE,0}
+  password: ${oc.env:REDIS_PASSWORD,''}
+  ssl: ${oc.env:REDIS_SSL,false}
+  socket_timeout_seconds: ${oc.env:REDIS_SOCKET_TIMEOUT_SECONDS,2}
+
 retrieval:
   max_concurrency: ${oc.env:RETRIEVAL_MAX_CONCURRENCY,8}
   max_queries: ${oc.env:RETRIEVAL_MAX_QUERIES,12}
@@ -102,6 +110,7 @@ api_access:
     clock_skew_seconds: ${oc.env:OIDC_CLOCK_SKEW_SECONDS,30}
     jwks_cache_seconds: ${oc.env:OIDC_JWKS_CACHE_SECONDS,300}
     http_timeout_seconds: ${oc.env:OIDC_HTTP_TIMEOUT_SECONDS,5}
+  rate_limit_backend: ${oc.env:RATE_LIMIT_BACKEND,memory}
   rate_limit_requests: ${oc.env:API_RATE_LIMIT_REQUESTS,60}
   rate_limit_window_seconds: ${oc.env:API_RATE_LIMIT_WINDOW_SECONDS,60}
 

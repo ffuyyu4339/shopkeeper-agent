@@ -60,6 +60,7 @@ def test_production_accepts_injected_secrets(
     monkeypatch.setenv("DB_DW_PASSWORD", "production-dw-secret")
     monkeypatch.setenv("AUTH_MODE", "oidc")
     monkeypatch.setenv("AUTHZ_MODE", "enforce")
+    monkeypatch.setenv("RATE_LIMIT_BACKEND", "redis")
     monkeypatch.setenv("OIDC_ISSUER", "https://identity.example/realms/shopkeeper")
     monkeypatch.setenv("OIDC_AUDIENCE", "shopkeeper-api")
     monkeypatch.setenv("OIDC_JWKS_URL", "https://identity.example/certs")

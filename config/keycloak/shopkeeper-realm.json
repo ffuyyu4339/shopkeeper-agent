@@ -24,10 +24,10 @@
       "directAccessGrantsEnabled": false,
       "protocol": "openid-connect",
       "redirectUris": [
-        "https://localhost/oauth2/callback"
+        "${PUBLIC_BASE_URL}/oauth2/callback"
       ],
       "webOrigins": [
-        "https://localhost"
+        "${PUBLIC_BASE_URL}"
       ],
       "defaultClientScopes": [
         "profile",
